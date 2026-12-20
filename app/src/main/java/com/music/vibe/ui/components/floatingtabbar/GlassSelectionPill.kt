@@ -35,7 +35,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.vibe.data.settings.AppSettings
 import com.music.vibe.ui.components.LocalAppBackdrop
+import com.music.vibe.ui.components.LocalGlassTiltState
+import com.music.vibe.ui.components.shouldUsePerformanceTranslucentSurface
 import com.music.vibe.ui.components.backdrop.Backdrop
 import com.music.vibe.ui.components.backdrop.backdrops.LayerBackdrop
 import com.music.vibe.ui.components.backdrop.drawBackdrop
@@ -149,6 +153,7 @@ internal class GlassPillMotion(
     private val squashModel = PillSquashModel()
 
     private var running = false
+    private val springOut = DoubleArray(2)
 
     /** A tab was chosen: travel there, lifted. Re-choosing the current tab is a no-op. */
     fun animateTo(next: Int) {
@@ -254,9 +259,9 @@ internal class GlassPillMotion(
         // 1) Travel.
         var travelSettled = true
         if (travelActive) {
-            val r = springStep(travelPos, travelVel, travelTarget, dt, TRAVEL_STIFFNESS, TRAVEL_DAMPING)
-            travelPos = r.first
-            travelVel = r.second
+            springStepInto(travelPos, travelVel, travelTarget, dt, TRAVEL_STIFFNESS, TRAVEL_DAMPING, springOut)
+            travelPos = springOut[0]
+            travelVel = springOut[1]
             travelSettled = abs(travelPos - travelTarget) < 0.003 && abs(travelVel) < 0.05
             if (travelSettled) {
                 travelPos = travelTarget
@@ -278,15 +283,12 @@ internal class GlassPillMotion(
             lifted = false
         }
         val liftTarget = if (lifted) 1.0 else 0.0
-        stepLift(liftXPos, liftXVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_X).let {
-            liftXPos = it.first; liftXVel = it.second
-        }
-        stepLift(liftYPos, liftYVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_Y).let {
-            liftYPos = it.first; liftYVel = it.second
-        }
-        stepLift(liftPos, liftVel, liftTarget, dt, MATERIAL_STIFFNESS, MATERIAL_DAMPING).let {
-            liftPos = it.first; liftVel = it.second
-        }
+        stepLiftInto(liftXPos, liftXVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_X, springOut)
+        liftXPos = springOut[0]; liftXVel = springOut[1]
+        stepLiftInto(liftYPos, liftYVel, liftTarget, dt, LIFT_STIFFNESS, LIFT_DAMPING_Y, springOut)
+        liftYPos = springOut[0]; liftYVel = springOut[1]
+        stepLiftInto(liftPos, liftVel, liftTarget, dt, MATERIAL_STIFFNESS, MATERIAL_DAMPING, springOut)
+        liftPos = springOut[0]; liftVel = springOut[1]
         val liftSettled = !lifted && liftXPos == 0.0 && liftYPos == 0.0 && liftPos == 0.0
 
         // 4) The deflation outlives the spring that carried the pill there.
@@ -373,15 +375,16 @@ internal class GlassPillMotion(
         const val FOLLOW_TAU = 0.05
         const val SIGN_TAU = 0.25
 
-        /** Semi-implicit Euler in 1/240 s substeps, so a long frame cannot blow it up. */
-        fun springStep(
+        /** Semi-implicit Euler in 1/240 s substeps, writing into [out] without boxing. */
+        fun springStepInto(
             x: Double,
             vel: Double,
             target: Double,
             dt: Double,
             stiffness: Double,
             damping: Double,
-        ): Pair<Double, Double> {
+            out: DoubleArray,
+        ) {
             var t = dt
             var px = x
             var pv = vel
@@ -392,20 +395,25 @@ internal class GlassPillMotion(
                 px += pv * step
                 t -= step
             }
-            return px to pv
+            out[0] = px
+            out[1] = pv
         }
 
         /** A spring step snapped to its target once it has nothing left to say. */
-        fun stepLift(
+        fun stepLiftInto(
             x: Double,
             vel: Double,
             target: Double,
             dt: Double,
             stiffness: Double,
             damping: Double,
-        ): Pair<Double, Double> {
-            val r = springStep(x, vel, target, dt, stiffness, damping)
-            return if (abs(r.first - target) < 0.0008 && abs(r.second) < 0.01) target to 0.0 else r
+            out: DoubleArray,
+        ) {
+            springStepInto(x, vel, target, dt, stiffness, damping, out)
+            if (abs(out[0] - target) < 0.0008 && abs(out[1]) < 0.01) {
+                out[0] = target
+                out[1] = 0.0
+            }
         }
     }
 }
@@ -414,30 +422,53 @@ internal class GlassPillMotion(
  * Acceleration to deformation: the pill's position over a short window,
  * differentiated twice and averaged, scaled and clamped, then eased so a
  * single noisy frame cannot flick it. Tuned in dp/s².
+ *
+ * Uses fixed primitive arrays so 120 Hz animation frames perform zero allocations.
  */
 private class PillSquashModel {
-    private val history = ArrayList<Pair<Double, Double>>()
+    private val xs = DoubleArray(MAX_SAMPLES)
+    private val ts = DoubleArray(MAX_SAMPLES)
+    private var size = 0
     var isTracking = false
         private set
     private var value = 0.0
 
     fun start() {
-        history.clear()
+        size = 0
         value = 0.0
         isTracking = true
     }
 
     fun stop() {
         isTracking = false
-        history.clear()
+        size = 0
         value = 0.0
     }
 
     fun track(x: Double, now: Double, dt: Double): Double {
         if (!isTracking) return value
-        history.add(x to now)
         val cutoff = now - SAMPLE_WINDOW
-        history.removeAll { it.second < cutoff }
+        var firstValid = 0
+        while (firstValid < size && ts[firstValid] < cutoff) {
+            firstValid++
+        }
+        if (firstValid > 0) {
+            val remaining = size - firstValid
+            if (remaining > 0) {
+                System.arraycopy(xs, firstValid, xs, 0, remaining)
+                System.arraycopy(ts, firstValid, ts, 0, remaining)
+            }
+            size = remaining
+        }
+        if (size == MAX_SAMPLES) {
+            System.arraycopy(xs, 1, xs, 0, MAX_SAMPLES - 1)
+            System.arraycopy(ts, 1, ts, 0, MAX_SAMPLES - 1)
+            size = MAX_SAMPLES - 1
+        }
+        xs[size] = x
+        ts[size] = now
+        size++
+
         val raw = (averageAcceleration() * SENSITIVITY).coerceIn(-MAX_DEFORMATION, MAX_DEFORMATION)
         val ease = (dt / RESPONSE_TIME).coerceIn(0.0, 1.0)
         value += (raw - value) * ease
@@ -445,29 +476,33 @@ private class PillSquashModel {
     }
 
     private fun averageAcceleration(): Double {
-        if (history.size < 3) return 0.0
-        val velocities = ArrayList<Pair<Double, Double>>(history.size)
-        for (i in 1 until history.size) {
-            val dt = history[i].second - history[i - 1].second
-            if (dt <= 0) continue
-            velocities.add(
-                (history[i].first - history[i - 1].first) / dt to
-                    (history[i].second + history[i - 1].second) / 2,
-            )
-        }
-        if (velocities.size < 2) return 0.0
+        if (size < 3) return 0.0
+        var hasPrevVel = false
+        var prevVel = 0.0
+        var prevMidT = 0.0
         var total = 0.0
         var count = 0
-        for (i in 1 until velocities.size) {
-            val dt = velocities[i].second - velocities[i - 1].second
-            if (dt <= 0) continue
-            total += (velocities[i].first - velocities[i - 1].first) / dt
-            count++
+        for (i in 1 until size) {
+            val dt = ts[i] - ts[i - 1]
+            if (dt <= 0.0) continue
+            val vel = (xs[i] - xs[i - 1]) / dt
+            val midT = (ts[i] + ts[i - 1]) * 0.5
+            if (hasPrevVel) {
+                val vDt = midT - prevMidT
+                if (vDt > 0.0) {
+                    total += (vel - prevVel) / vDt
+                    count++
+                }
+            }
+            prevVel = vel
+            prevMidT = midT
+            hasPrevVel = true
         }
         return if (count == 0) 0.0 else total / count
     }
 
     private companion object {
+        const val MAX_SAMPLES = 64
         const val SAMPLE_WINDOW = 0.3
         const val SENSITIVITY = 0.00007
 
@@ -523,7 +558,15 @@ internal fun GlassSelectionPill(
     tabRow: LayerBackdrop,
     modifier: Modifier,
 ) {
+    if (shouldUsePerformanceTranslucentSurface()) {
+        FlatSelectionPill(color = fillColor, modifier = modifier)
+        return
+    }
     val page = LocalAppBackdrop.current
+    val dispersion by AppSettings.liquidGlassDispersion.collectAsStateWithLifecycle()
+    val tiltEnabled by AppSettings.liquidGlassTiltHighlight.collectAsStateWithLifecycle()
+    val tiltState = if (tiltEnabled) LocalGlassTiltState.current else null
+    val dispersionIntensity = (dispersion * 1.45f).coerceIn(0f, 1.8f)
     val shape = remember { RoundedCornerShape(percent = 50) }
     val backdrop = remember(page, barGlass, tabRow, fillColor) {
         SelectionPillBackdrop(page, barGlass, tabRow) {
@@ -539,13 +582,22 @@ internal fun GlassSelectionPill(
                     lens(
                         refractionHeight = LENS_HEIGHT.toPx() * motion.glassPresence,
                         refractionAmount = LENS_AMOUNT.toPx() * motion.material,
-                        chromaticAberration = true,
+                        chromaticAberration = dispersionIntensity > 0.02f,
+                        dispersionIntensity = dispersionIntensity,
                     )
                 }
             },
             highlight = {
                 val alpha = motion.material * rimOf(motion.glassPresence)
-                if (alpha > 0f) Highlight.Default.copy(alpha = alpha) else null
+                if (alpha > 0f) {
+                    Highlight.Default.copy(
+                        alpha = alpha,
+                        angleDegrees = tiltState?.angleDegrees ?: 45f,
+                        fresnelStrength = 0.65f + (tiltState?.fresnelBoost ?: 0f),
+                    )
+                } else {
+                    null
+                }
             },
             shadow = {
                 val alpha = motion.material * rimOf(motion.glassPresence)

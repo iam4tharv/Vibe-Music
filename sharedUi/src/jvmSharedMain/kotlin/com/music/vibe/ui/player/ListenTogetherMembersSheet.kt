@@ -33,6 +33,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.music.vibe.data.model.ROW_ART_PX
+import com.music.vibe.ui.components.rememberSizedArtworkRequest
 import com.music.vibe.sharedui.resources.*
 import com.music.vibe.data.listentogether.PartyMember
 import com.music.vibe.ui.haptics.Haptic
@@ -98,7 +100,7 @@ private fun MemberDrawerRow(member: PartyMember, isYou: Boolean) {
         ) {
             if (member.avatarUrl != null) {
                 AsyncImage(
-                    model = member.avatarUrl,
+                    model = rememberSizedArtworkRequest(member.avatarUrl, ROW_ART_PX),
                     contentDescription = null,
                     modifier = Modifier.size(40.dp).clip(CircleShape),
                 )

@@ -1,25 +1,18 @@
 package com.music.vibe
 
 import com.music.vibe.auth.AuthStore
+import com.music.vibe.auth.isMusicOriginUrl
+import com.music.vibe.auth.parseCapturedSession
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * Whether a captured cookie header actually carries a secret Innertube requests
- * can be signed with.
- *
- * Pinned because the failure this replaces was silent in both directions and
- * cost users their listening history. The old test was
- * `cookie.contains("SAPISID")`, and the string `__Secure-3PAPISID` contains
- * `SAPISID` — so a cookie jar holding only the `__Secure-` forms passed a check
- * for a cookie it did not have. The app then reported itself signed in, sent the
- * cookie, and sent no `Authorization` header, which Google answers as a stranger:
- * the library degraded quietly and no play was ever written to history.
- *
- * The reverse mistake is just as bad and is what makes the name/value split
- * necessary rather than fussy — a substring test is satisfied by a cookie whose
- * *value* happens to contain the text, or by a name that merely ends in it.
+ * can be signed with, plus URL and `ytcfg` auto-detection rules.
  */
 class AuthCookieTest {
 
@@ -30,8 +23,6 @@ class AuthCookieTest {
 
     @Test
     fun `a jar with only the secure forms is accepted`() {
-        // The case the substring test got right by accident and the
-        // header-signing code then got wrong: signed in, but unsigned.
         assertTrue(AuthStore.hasApiSid("SID=abc; __Secure-3PAPISID=secret"))
         assertTrue(AuthStore.hasApiSid("SID=abc; __Secure-1PAPISID=secret"))
     }
@@ -50,17 +41,58 @@ class AuthCookieTest {
 
     @Test
     fun `a present but empty value is rejected`() {
-        // A cleared cookie is not a credential, and signing with the empty
-        // string produces a digest Google refuses rather than an obvious error.
         assertFalse(AuthStore.hasApiSid("SID=abc; SAPISID=; HSID=def"))
     }
 
     @Test
     fun `the name has to be the whole name`() {
-        // `APISID` is a different cookie and cannot sign anything, and a value
-        // that merely mentions the text is not the text.
         assertFalse(AuthStore.hasApiSid("APISID=secret"))
         assertFalse(AuthStore.hasApiSid("NOT-SAPISID=secret"))
         assertFalse(AuthStore.hasApiSid("PREF=tz=SAPISID"))
+    }
+
+    @Test
+    fun `music origin url detection matches only https music youtube com`() {
+        assertTrue(isMusicOriginUrl("https://music.youtube.com/"))
+        assertTrue(isMusicOriginUrl("https://music.youtube.com/explore?hl=en"))
+        assertFalse(isMusicOriginUrl("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com%2F"))
+        assertFalse(isMusicOriginUrl("https://music.youtube.com.evil.com/"))
+        assertFalse(isMusicOriginUrl("http://music.youtube.com/"))
+        assertFalse(isMusicOriginUrl(null))
+        assertFalse(isMusicOriginUrl(""))
+    }
+
+    @Test
+    fun `auto capture parses signed-in ytcfg and cookies`() {
+        val rawCfg = """
+            {"loggedIn":"true","pageId":"10987654321","dataSyncId":"sync123","authUser":"1","visitorData":"vis1","clientVersion":"1.20260101.01.00"}
+        """.trimIndent()
+        val session = parseCapturedSession(
+            cookies = "SID=abc; __Secure-3PAPISID=secret_sapisid",
+            rawConfig = rawCfg,
+        )
+        assertNotNull(session)
+        assertEquals("SID=abc; __Secure-3PAPISID=secret_sapisid", session!!.cookie)
+        assertEquals("10987654321", session.pageId)
+        assertEquals("10987654321", session.dataSyncId)
+        assertEquals("1", session.authUser)
+        assertEquals("vis1", session.visitorData)
+        assertEquals("1.20260101.01.00", session.clientVersion)
+        assertTrue(session.loggedIn)
+    }
+
+    @Test
+    fun `auto capture waits for loggedIn ytcfg unless fallback is enabled`() {
+        val cookies = "SID=abc; SAPISID=secret"
+        assertNull(parseCapturedSession(cookies = cookies, rawConfig = "null", allowCookieOnlyFallback = false))
+        assertNull(parseCapturedSession(cookies = cookies, rawConfig = """{"loggedIn":"false"}""", allowCookieOnlyFallback = false))
+
+        val fallback = parseCapturedSession(cookies = cookies, rawConfig = "null", allowCookieOnlyFallback = true)
+        assertNotNull(fallback)
+        assertEquals(cookies, fallback!!.cookie)
+        assertTrue(fallback.loggedIn)
+
+        // Missing signing secret never falls back even when allowCookieOnlyFallback is true.
+        assertNull(parseCapturedSession(cookies = "SID=abc; HSID=def", rawConfig = "null", allowCookieOnlyFallback = true))
     }
 }

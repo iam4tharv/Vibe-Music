@@ -7,10 +7,12 @@ import android.util.Log
 import com.music.vibe.BuildConfig
 import com.music.vibe.data.MonotonicClock
 import com.music.vibe.data.TrackLog
+import com.music.vibe.data.logging.PersistentLogStore
 import android.webkit.CookieManager
 import com.music.vibe.data.innertube.potoken.PoTokenGenerator
 import com.music.vibe.data.innertube.potoken.PoTokenWebView
 import com.music.vibe.data.settings.AppSettings
+import com.music.vibe.data.sources.SourceRegistry
 import com.music.vibe.data.sources.SourceResolver
 
 /**
@@ -24,6 +26,7 @@ object AndroidStreamHooks {
     fun installEarly() {
         MonotonicClock.nowMs = SystemClock::elapsedRealtime
         TrackLog.echo = { level, tag, message, error ->
+            PersistentLogStore.record(level, tag, message, error)
             if (BuildConfig.DEBUG) {
                 when (level) {
                     'D' -> Log.d(tag, message, error)
@@ -45,6 +48,8 @@ object AndroidStreamHooks {
         }
         StreamResolver.maxKbps = { AppSettings.effectiveAudioQuality.maxKbps }
         InnerTubeXResolver.debugLogging = BuildConfig.DEBUG
+        InnerTubeXResolver.expectInit()
+        SourceRegistry.expectInit()
     }
 
     /** What `InnerTubeXResolver.init(context)` did when it lived in the app. */
@@ -56,6 +61,7 @@ object AndroidStreamHooks {
         val poTokens = PoTokenGenerator(
             createMinter = { PoTokenWebView.getNewPoTokenGenerator(app) },
             available = { webViewSupported },
+            onMinterReady = StreamResolver::onPoTokenMinterReady,
         )
         InnerTubeXResolver.init(
             filesDir = app.filesDir,
@@ -66,6 +72,9 @@ object AndroidStreamHooks {
                 override fun putLong(key: String, value: Long) = prefs.edit().putLong(key, value).apply()
             },
             poTokenProvider = poTokens.asTokenProvider(),
+            prewarmPoTokens = poTokens::prewarm,
+            poTokenReady = { poTokens.isReady },
+            onInitialized = StreamResolver::onPoTokenMinterReady,
         )
     }
 }

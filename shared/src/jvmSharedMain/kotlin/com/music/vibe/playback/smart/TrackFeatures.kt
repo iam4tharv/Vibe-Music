@@ -43,44 +43,45 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object TrackFeatures {
 
-    /** True when the native library loaded. Analysis is optional, so this is a fact, not a fault. */
-    val available: Boolean get() = NativeAnalysisLibrary.available
+    /** True when any backend (Rust native, legacy C++, or pure-Kotlin fallback) is ready. */
+    val available: Boolean get() = true
 
     /**
      * The rate the analyzer's window and hop constants assume, deliberately
      * low, because envelope and structure work needs time resolution rather
      * than bandwidth, and an eighth of the samples is an eighth of the work.
      */
-    val sampleRate: Double by lazy { if (available) nativeSampleRate() else 11_025.0 }
+    val sampleRate: Double by lazy { if (NativeAnalysisLibrary.available) nativeSampleRate() else AnalysisFallback.ANALYSIS_SAMPLE_RATE }
 
     /**
      * Analyses [samples], which must be mono float PCM at [sampleRate].
-     *
-     * Returns null when the native library is missing or the analyzer
-     * declined the input. Callers treat that as "no evidence", which the
-     * policy already degrades on.
+     * Prefers Rust SIMD (`AnalysisNativeHooks`), then legacy C++, then [AnalysisFallback].
      */
     fun analyze(samples: FloatArray, durationSeconds: Double): Features? {
-        if (!available || samples.isEmpty()) return null
-        val json = runCatching { nativeAnalyze(samples, sampleRate, durationSeconds) }
-            .onFailure { AnalysisLog.warn("Native analysis failed", it) }
-            .getOrNull() ?: return null
-        return runCatching { parse(Json.parseToJsonElement(json).jsonObject) }
-            .onFailure { AnalysisLog.warn("Could not parse analysis output", it) }
-            .getOrNull()
+        if (samples.isEmpty()) return null
+        AnalysisNativeHooks.analyzeStructure?.invoke(samples, sampleRate, durationSeconds)?.let { return it }
+        if (NativeAnalysisLibrary.available) {
+            val json = runCatching { nativeAnalyze(samples, sampleRate, durationSeconds) }
+                .onFailure { AnalysisLog.warn("Native analysis failed", it) }
+                .getOrNull()
+            if (json != null) {
+                runCatching { parse(Json.parseToJsonElement(json).jsonObject) }
+                    .onFailure { AnalysisLog.warn("Could not parse analysis output", it) }
+                    .getOrNull()?.let { return it }
+            }
+        }
+        return AnalysisFallback.analyzeStructure(samples, sampleRate, durationSeconds)
     }
 
     /**
-     * Converts mono float PCM from [inputRate] to [sampleRate] (or any other
-     * target), with an anti-aliasing windowed-sinc filter — see
-     * `native/analyzer/resampler.cpp`.
-     *
-     * Returns the input unchanged when the rates already match, and null when
-     * the native library is missing or the rates are unusable.
+     * Converts mono float PCM from [inputRate] to [sampleRate] (or any other target).
+     * Prefers Rust Kaiser-sinc (`AnalysisNativeHooks`), then legacy C++, then [AnalysisFallback].
      */
     fun resample(samples: FloatArray, inputRate: Double, outputRate: Double = sampleRate): FloatArray? {
-        if (!available || samples.isEmpty() || inputRate <= 0 || outputRate <= 0) return null
-        return nativeResample(samples, inputRate, outputRate).takeIf { it.isNotEmpty() }
+        if (samples.isEmpty() || inputRate <= 0 || outputRate <= 0) return null
+        return AnalysisNativeHooks.resampleMono?.invoke(samples, inputRate, outputRate)
+            ?: (if (NativeAnalysisLibrary.available) runCatching { nativeResample(samples, inputRate, outputRate) }.getOrNull()?.takeIf { it.isNotEmpty() } else null)
+            ?: AnalysisFallback.resampleMono(samples, inputRate, outputRate).takeIf { it.isNotEmpty() }
     }
 
     /** The subset of the analyzer's output the transition policy reads. */

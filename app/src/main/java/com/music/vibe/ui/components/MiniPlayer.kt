@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -63,6 +64,8 @@ import com.music.vibe.ui.components.thumbnailBorder
 import com.music.vibe.ui.haptics.Haptic
 import com.music.vibe.ui.haptics.rememberHaptics
 import com.music.vibe.ui.player.PlayerDock
+import com.music.vibe.ui.theme.NeonGlassTokens
+import com.music.vibe.ui.theme.SongNeonColors
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
@@ -76,52 +79,11 @@ import kotlin.math.sqrt
  * The transport buttons' touch target. Material's default 48dp is what a bar
  * this slim is really made of, so it sets the height on its own.
  */
-private val GLYPH_SLOT = 40.dp
-
-/**
- * The play and skip glyphs themselves.
- *
- * Deliberately grown inside [GLYPH_SLOT] rather than by growing the slot: the
- * slot is level with the 40dp artwork opposite it, and it is the taller of the
- * two that sets the row's height — so a bigger slot would make the whole bar
- * taller, which is not what a bigger glyph is being asked for. At 32 there is
- * still 4dp of clearance to the slot's edge on every side.
- */
-private val GLYPH_SIZE = 32.dp
-
-/** The spinner that stands in for the play glyph, kept in proportion to it. */
-private val SPINNER_SIZE = 22.dp
-
-/**
- * The gap between the two transport controls.
- *
- * Material asks for at least 8dp between adjacent touch targets, and these had
- * none: two [GLYPH_SLOT] boxes sharing an edge, so the boundary between "pause"
- * and "skip" was a line with nothing either side of it. What space there looked
- * to be was only the margin each glyph keeps inside its own slot, and a thumb
- * lands on a target's edge far more often than it lands on a glyph's.
- *
- * Taken from the title's width rather than the bar's height, so nothing above
- * or below it moves.
- */
-private val TRANSPORT_GAP = 8.dp
-
-/**
- * Vertical padding, which with the 40dp artwork sets the bar's height at 56dp
- * and so its pill radius at 28.
- */
-private val ROW_PADDING_VERTICAL = 8.dp
-
-/**
- * Horizontal padding, deliberately larger than the vertical.
- *
- * A pill's ends are semicircles, so the edge nearest the artwork is not the
- * one beside it but the one curving away above and below it. At the artwork's
- * top corner that edge has already come 8.4dp in from the left — level with
- * where square corners would have put the whole side. Padding the ends by the
- * vertical figure would leave the artwork touching the curve; 12 clears it
- * with room, and reads as centred rather than jammed into the round.
- */
+private val GLYPH_SLOT = 48.dp
+private val GLYPH_SIZE = 28.dp
+private val SPINNER_SIZE = 20.dp
+private val TRANSPORT_GAP = 0.dp
+private val ROW_PADDING_VERTICAL = 4.dp
 private val ROW_PADDING_HORIZONTAL = 12.dp
 
 /**
@@ -358,17 +320,33 @@ fun MiniPlayer(
     /** Dragging the bar up into the player. */
     pull: MiniPlayerPull? = null,
     modifier: Modifier = Modifier,
+    neon: SongNeonColors = NeonGlassTokens.DefaultSongNeonColors,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val performanceTranslucent = shouldUsePerformanceTranslucentSurface()
     val haptics = rememberHaptics()
-    // percent rather than a dp figure, so the corner stays exactly half the
-    // height if the row's contents ever change it — which is what keeps a pill
-    // a pill instead of a rounded rectangle. Same idiom as [FloatingBottomBar]
-    // directly below it, so the two shapes are the same family.
-    val shape = RoundedCornerShape(percent = 50)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val shape = remember { RoundedCornerShape(percent = 50) }
+    val artShape = remember { RoundedCornerShape(ART_CORNER) }
+    val glassOverlayTint = remember(isDark) {
+        if (isDark) {
+            Color(0xFF171620).copy(alpha = 0.68f)
+        } else {
+            Color(0xFFF3F3FA).copy(alpha = 0.72f)
+        }
+    }
+    val translucentFallbackTint = remember(isDark) {
+        if (isDark) {
+            Color(0xFF171620).copy(alpha = 0.90f)
+        } else {
+            Color(0xFFF3F3FA).copy(alpha = 0.92f)
+        }
+    }
+    val sheenBrush = neon.sheenBrush(isDark = isDark, intensity = 0.95f)
+    val borderBrush = neon.borderBrush(isDark = isDark, intensity = 1.15f)
+
     Box(
         modifier = modifier
-            .padding(horizontal = BAR_GUTTER)
+            .padding(horizontal = BAR_GUTTER + 18.dp)
             // Ahead of the surface, so a pull lifts the whole of it, frost and all.
             .miniPlayerGestures(
                 pull = pull,
@@ -385,16 +363,19 @@ fun MiniPlayer(
             )
             .clip(shape)
             .then(
-                if (reduceDynamicBlur) {
-                    Modifier.background(MaterialTheme.colorScheme.surface)
+                if (performanceTranslucent) {
+                    Modifier.background(translucentFallbackTint, shape)
                 } else {
-                    Modifier.optimizedHazeEffect(
-                        state = hazeState,
-                        style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
-                    )
+                    Modifier
+                        .optimizedHazeEffect(
+                            state = hazeState,
+                            style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
+                        )
+                        .background(glassOverlayTint, shape)
                 },
             )
-            .border(0.5.dp, Color.White.copy(alpha = 0.10f), shape)
+            .background(sheenBrush, shape)
+            .border(0.95.dp, borderBrush, shape)
             // Deliberately silent: the whole bar is the target, so it catches
             // stray taps meant for the page behind it, and the sheet rising is
             // its own confirmation. The glyphs on it still buzz.
@@ -410,13 +391,13 @@ fun MiniPlayer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AsyncImage(
-                model = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX),
+                model = rememberSongArtworkRequest(song, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(36.dp)
                     .playerDockArt(dock, ART_CORNER)
-                    .clip(RoundedCornerShape(ART_CORNER))
-                    .thumbnailBorder(RoundedCornerShape(ART_CORNER))
+                    .clip(artShape)
+                    .thumbnailBorder(artShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
             Spacer(Modifier.width(10.dp))
@@ -428,7 +409,7 @@ fun MiniPlayer(
                 )
                 Text(
                     text = song.artist,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -453,7 +434,7 @@ fun MiniPlayer(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
-                        tint = MaterialTheme.colorScheme.onBackground,
+                        tint = if (isPlaying) neon.primary else MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.size(GLYPH_SIZE),
                     )
                 }

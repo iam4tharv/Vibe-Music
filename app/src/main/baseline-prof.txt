@@ -1,12 +1,71 @@
-# Baseline profile for the app's own code: ahead-of-time compilation for
-# everything under our packages, the way the Compose and Media3 libraries
-# already ship theirs. Without it our code starts every install interpreted
-# and JIT-compiled piece by piece, which is the first-launch and first-scroll
-# jank a release build still had.
-#
-# Wildcards rather than a recorded profile: recording one needs a macrobenchmark
-# run on an API 33+ or rooted device. This is a superset of any recorded journey
-# for our own code; the libraries' own profiles cover theirs.
+# Baseline profile for Vibe Music: ahead-of-time (AOT) compilation for
+# startup, feed/podcast scrolling (LazyColumn/LazyRow/LazyVerticalGrid),
+# artwork decoding, Liquid Glass / backdrop rendering, and Now Playing playback.
+# Bundled with androidx.profileinstaller so release builds install and compile
+# these hot paths immediately (AGP remaps descriptors automatically through R8).
+
+# Application, DI & Startup
+HSPLcom/music/vibe/VibeMusicApplication;->**(**)**
+HSPLcom/music/vibe/MainActivity;->**(**)**
+HSPLcom/music/vibe/di/AppContainer;->**(**)**
+HSPLcom/music/vibe/ui/MainViewModel;->**(**)**
+HSPLcom/music/vibe/VibeMusicMainContentHostKt;->**(**)**
+
+# Core Data Models, Persistence & Settings
+HSPLcom/music/vibe/data/Http;->**(**)**
+HSPLcom/music/vibe/data/model/Song;->**(**)**
+HSPLcom/music/vibe/data/model/HomeShelf;->**(**)**
+HSPLcom/music/vibe/data/model/ShelfItem;->**(**)**
+HSPLcom/music/vibe/data/model/ArtworkUrlKt;->**(**)**
+HSPLcom/music/vibe/data/podcast/ItunesPodcasts;->**(**)**
+HSPLcom/music/vibe/data/podcast/ItunesShow;->**(**)**
+HSPLcom/music/vibe/data/audiobook/LibriVox;->**(**)**
+HSPLcom/music/vibe/data/settings/AppSettings;->**(**)**
+HSPLcom/music/vibe/data/settings/MediaProgress;->**(**)**
+HSPLcom/music/vibe/data/settings/PodcastLibrary;->**(**)**
+HSPLcom/music/vibe/data/db/VibeDatabase;->**(**)**
+
+# Primary Screens, Podcasts, Audiobooks & Scrolling Lists
+HSPLcom/music/vibe/ui/screens/HomeScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/PodcastsScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/ItunesPodcastScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/ContinueListeningScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/AudiobooksScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/AudiobookScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/SearchScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/LibraryScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/DetailScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/LocalMusicScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/screens/HistoryScreenKt;->**(**)**
+
+# Shared UI Components, Image Sizing & Glass / Backdrop
+HSPLcom/music/vibe/ui/components/CommonKt;->**(**)**
+HSPLcom/music/vibe/ui/components/SizedArtworkRequestKt;->**(**)**
+HSPLcom/music/vibe/ui/components/ArtworkBackdropKt;->**(**)**
+HSPLcom/music/vibe/ui/components/LiquidGlassKt;->**(**)**
+HSPLcom/music/vibe/ui/components/GlassNavBarKt;->**(**)**
+HSPLcom/music/vibe/ui/components/MiniPlayerKt;->**(**)**
+HSPLcom/music/vibe/ui/components/FrostedTopBarKt;->**(**)**
+HSPLcom/music/vibe/ui/components/TopFadeBlurKt;->**(**)**
+HSPLcom/music/vibe/ui/components/PodcastEpisodeSheetKt;->**(**)**
+HSPLcom/music/vibe/ui/components/backdrop/**->**(**)**
+HSPLcom/music/vibe/ui/components/floatingtabbar/**->**(**)**
+
+# Player, Scrubber & Lyrics Hot Paths
+HSPLcom/music/vibe/ui/player/NowPlayingScreenKt;->**(**)**
+HSPLcom/music/vibe/ui/player/PlayerControlsKt;->**(**)**
+HSPLcom/music/vibe/ui/player/ThinSliderKt;->**(**)**
+HSPLcom/music/vibe/ui/player/PlayerLyricsKt;->**(**)**
+HSPLcom/music/vibe/ui/player/PlayerQueueKt;->**(**)**
+HSPLcom/music/vibe/ui/player/PlayerStateKt;->**(**)**
+HSPLcom/music/vibe/ui/player/PlayerDock;->**(**)**
+
+# Playback Engine & Connection
+HSPLcom/music/vibe/playback/PlaybackService;->**(**)**
+HSPLcom/music/vibe/playback/PlayerConnectionKt;->**(**)**
+HSPLcom/music/vibe/playback/CrossfadeController;->**(**)**
+
+# Package-wide fallback rules
 HSPLcom/music/vibe/**->**(**)**
 HSPLcom/my/kizzy/**->**(**)**
 Lcom/music/vibe/**;

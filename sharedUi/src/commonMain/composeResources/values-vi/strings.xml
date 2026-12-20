@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">đã phân tích</string>
     <string name="analysis_in_progress">đang phân tích…</string>
     <string name="analysis_refining">đã phân tích, đang tinh chỉnh…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">Tìm các bài hát trong thư mục Nhạc cục bộ của bạn.</string>
     <string name="search_library_hint">Bài hát, nghệ sĩ và album</string>
     <string name="search_library_no_results">Không có gì trong Nhạc cục bộ khớp với “%1$s”.</string>
+    <string name="podcast_episodes_empty">Không có tập nào trong nguồn cấp này.</string>
+    <string name="podcast_episodes_loading">Đang tải các tập…</string>
+    <string name="podcasts">Podcast</string>
+    <string name="podcasts_empty">Chưa có podcast nào. Theo dõi một chương trình trên YouTube Music để hiển thị tại đây.</string>
+    <string name="search_podcasts">Tìm podcast</string>
+    <string name="your_best_part">Đoạn hay nhất của bạn</string>
+    <string name="your_shows">Chương trình của bạn</string>
 </resources>

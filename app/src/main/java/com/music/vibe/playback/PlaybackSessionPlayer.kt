@@ -33,6 +33,7 @@ internal class SessionPlayer(
     private val lockedTransport: (Boolean) -> Boolean,
     private val cast: CastPlayback,
     private val onBeforePlay: () -> Unit = {},
+    private val onPlayWhenEmpty: () -> Unit = {},
     private val getSubtitle: () -> String?,
 ) : ForwardingPlayer(player), CastSink {
 
@@ -206,7 +207,19 @@ internal class SessionPlayer(
             cast.play()
             return
         }
+        if (wrappedPlayer.mediaItemCount == 0) {
+            onPlayWhenEmpty()
+            return
+        }
         onBeforePlay()
+        if (wrappedPlayer.playbackState == Player.STATE_ENDED) {
+            wrappedPlayer.seekTo(0L)
+        }
+        if (wrappedPlayer.playbackState == Player.STATE_IDLE ||
+            wrappedPlayer.playbackState == Player.STATE_ENDED
+        ) {
+            wrappedPlayer.prepare()
+        }
         super.play()
     }
 
@@ -234,7 +247,21 @@ internal class SessionPlayer(
             if (playWhenReady) cast.play() else cast.pause()
             return
         }
-        if (playWhenReady) onBeforePlay()
+        if (playWhenReady) {
+            if (wrappedPlayer.mediaItemCount == 0) {
+                onPlayWhenEmpty()
+                return
+            }
+            onBeforePlay()
+            if (wrappedPlayer.playbackState == Player.STATE_ENDED) {
+                wrappedPlayer.seekTo(0L)
+            }
+            if (wrappedPlayer.playbackState == Player.STATE_IDLE ||
+                wrappedPlayer.playbackState == Player.STATE_ENDED
+            ) {
+                wrappedPlayer.prepare()
+            }
+        }
         super.setPlayWhenReady(playWhenReady)
     }
 

@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.music.vibe.data.model.ROW_ART_PX
+import com.music.vibe.ui.components.rememberSizedArtworkRequest
 import com.music.vibe.R
 import com.music.vibe.data.NerdStats
 import com.music.vibe.data.discord.DiscordRPC
@@ -453,7 +455,7 @@ private fun DiscordAccountCard(
         Box(Modifier.size(52.dp)) {
             if (avatar.isNotEmpty()) {
                 AsyncImage(
-                    model = avatar,
+                    model = rememberSizedArtworkRequest(avatar, ROW_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(52.dp).clip(CircleShape).thumbnailBorder(CircleShape),

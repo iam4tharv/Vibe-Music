@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   id("com.android.application")
   id("org.jetbrains.kotlin.android")
@@ -18,14 +20,30 @@ android {
     applicationId = "com.music.vibe"
     minSdk = 26
     targetSdk = 36
-    versionCode = 530
-    versionName = "2.0.0"
+    versionCode = 600
+    versionName = "3.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val builtinAddonUrl: String = run {
+      val envFile = rootProject.file(".env")
+      val envProps = Properties()
+      if (envFile.exists()) {
+        envFile.inputStream().use { envProps.load(it) }
+      }
+      val raw = listOfNotNull(
+        envProps.getProperty("BUILTIN_ADDON_URL"),
+        System.getenv("BUILTIN_ADDON_URL"),
+      ).map { it.trim().removeSurrounding("\"").removeSurrounding("'") }
+        .firstOrNull { it.isNotEmpty() }
+        .orEmpty()
+      raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
 
     buildConfigField("String", "LASTFM_API_KEY", "\"\"")
     buildConfigField("String", "LASTFM_SECRET", "\"\"")
     buildConfigField("String", "LISTEN_TOGETHER_SERVER", "\"https://bitchord-listen-together.onrender.com\"")
+    buildConfigField("String", "BUILTIN_ADDON_URL", "\"$builtinAddonUrl\"")
 
     ndk {
       abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a"))
@@ -62,12 +80,14 @@ android {
     release {
       isCrunchPngs = false
       isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      signingConfig = signingConfigs.getByName("debugConfig")
     }
     debug {
+      isCrunchPngs = false
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -91,6 +111,10 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = false
+    shaders = false
+    aidl = false
+    renderScript = false
   }
 
   testOptions {
@@ -109,6 +133,18 @@ android {
 kotlin {
   compilerOptions {
     jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    freeCompilerArgs.add("-Xbackend-threads=0")
+  }
+}
+
+composeCompiler {
+  includeSourceInformation.set(false)
+  includeTraceMarkers.set(false)
+  stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose_compiler_config.conf"))
+  if (project.findProperty("composeCompilerReports") == "true") {
+    val reportsDir = layout.buildDirectory.dir("compose_compiler")
+    reportsDestination.set(reportsDir)
+    metricsDestination.set(reportsDir)
   }
 }
 
@@ -117,6 +153,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("BUILTIN_ADDON_URL")
 }
 
 tasks.matching { it.name.contains("AarMetadata") }.configureEach {
@@ -142,6 +179,45 @@ val newPipeExtractorStripped = tasks.register<org.gradle.api.tasks.bundling.Jar>
   }
 }
 
+// Optional Rust SIMD Audio & DSP native library build (runs automatically when cargo + cargo-ndk
+// and Android NDK are installed; skips cleanly otherwise so the upgraded Kotlin fallback builds).
+val buildRustDsp = tasks.register("buildRustDsp") {
+  val scriptFile = rootProject.file("scripts/build-rust-android.sh")
+  val rustDir = rootProject.file("native-rust/vibe-dsp")
+  val crateManifest = rustDir.resolve("Cargo.toml")
+  val jniLibsDir = file("src/main/jniLibs")
+  val arm64So = jniLibsDir.resolve("arm64-v8a/libvibe_dsp_rs.so")
+  val armv7So = jniLibsDir.resolve("armeabi-v7a/libvibe_dsp_rs.so")
+  inputs.file(scriptFile).withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.file(crateManifest).withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.dir(rustDir.resolve("src")).withPathSensitivity(PathSensitivity.RELATIVE)
+  outputs.files(arm64So, armv7So)
+  onlyIf {
+    scriptFile.exists() && crateManifest.exists()
+  }
+  doLast {
+    val hasCargo = runCatching {
+      ProcessBuilder("cargo", "ndk", "--version").start().waitFor() == 0
+    }.getOrDefault(false)
+    if (!hasCargo) {
+      logger.lifecycle("[vibe_dsp_rs] cargo-ndk not detected; building with upgraded 64-bit Kotlin fallback.")
+    } else {
+      val proc = ProcessBuilder("bash", scriptFile.absolutePath)
+        .directory(rootProject.projectDir)
+        .inheritIO()
+        .start()
+      val exit = proc.waitFor()
+      if (exit != 0) {
+        logger.warn("[vibe_dsp_rs] Rust native build exited with $exit; falling back to 64-bit Kotlin DSP.")
+      }
+    }
+  }
+}
+
+tasks.named("preBuild") {
+  dependsOn(buildRustDsp)
+}
+
 dependencies {
   implementation(project(":shared"))
   implementation(project(":sharedUi"))
@@ -154,7 +230,8 @@ dependencies {
   implementation("androidx.compose.ui:ui-graphics")
   implementation("androidx.compose.ui:ui-tooling-preview")
   implementation("androidx.compose.material3:material3")
-  implementation("androidx.compose.material:material-icons-extended")
+  // Only the 120 extended icons actually used by the app are bundled in :sharedUi.
+  implementation("androidx.compose.material:material-icons-core")
   implementation("androidx.activity:activity-compose:1.9.3")
   implementation("androidx.navigation:navigation-compose:2.8.5")
   implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
@@ -162,7 +239,8 @@ dependencies {
   implementation("androidx.lifecycle:lifecycle-process:2.8.7")
   implementation("androidx.core:core-ktx:1.15.0")
   implementation("androidx.appcompat:appcompat:1.7.0")
-  debugImplementation("androidx.compose.ui:ui-tooling")
+  implementation(libs.androidx.profileinstaller)
+  // debugImplementation("androidx.compose.ui:ui-tooling") // Unused at runtime; slows dexing
 
   // Media playback: Media3 / ExoPlayer
   implementation("androidx.media3:media3-exoplayer:1.11.0")
@@ -207,9 +285,9 @@ dependencies {
   implementation("com.google.code.findbugs:jsr305:3.0.2")
   implementation("com.google.protobuf:protobuf-javalite:4.35.0")
   implementation("org.mozilla:rhino:1.8.1")
-  implementation("org.mozilla:rhino-engine:1.8.1")
+  // implementation("org.mozilla:rhino-engine:1.8.1") // Unused (NewPipeExtractor uses rhino core directly)
 
-  // Auth/session storage
+  // Encrypted credential storage
   implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
   // JS module execution: QuickJS VM

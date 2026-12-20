@@ -1,6 +1,7 @@
 package com.music.vibe.ui.components
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -20,14 +21,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
@@ -68,8 +72,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -78,7 +82,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.vibe.R
 import com.music.vibe.data.AppLaunchTracker
-import com.music.vibe.data.AppUpdateChecker
 import com.music.vibe.data.settings.AppSettings
 import com.music.vibe.data.stats.Backup
 import com.music.vibe.ui.components.backdrop.BackdropEffectScope
@@ -202,6 +205,15 @@ fun ReleasePromptDialog(
         retainedPrompt = promptState
     }
 
+    var showChangelogDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(promptState?.type, promptState?.versionCode, promptState?.versionName) {
+        showChangelogDialog = promptState?.type == AppLaunchTracker.LaunchPromptType.UPDATE
+    }
+
+    if (promptState != null && !showChangelogDialog) {
+        BackHandler(onBack = onDismiss)
+    }
+
     AnimatedVisibility(
         visible = promptState != null,
         enter = fadeIn(tween(200)),
@@ -212,17 +224,6 @@ fun ReleasePromptDialog(
         val isFreshInstall = activePrompt.type == AppLaunchTracker.LaunchPromptType.FRESH_INSTALL
         val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
         val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-
-        val fallbackHighlights = stringArrayResource(R.array.release_highlights).toList()
-        var changelogNotes by remember(activePrompt.versionName) {
-            mutableStateOf(fallbackHighlights)
-        }
-        LaunchedEffect(activePrompt.versionName) {
-            val fetched = AppUpdateChecker.fetchReleaseNotes(activePrompt.versionName)
-            if (fetched.isNotEmpty()) {
-                changelogNotes = fetched
-            }
-        }
 
         val primaryTextColor = if (isLightSurface) Color(0xFF111114) else Color.White
         val secondaryTextColor = if (isLightSurface) {
@@ -259,7 +260,8 @@ fun ReleasePromptDialog(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
                     onClick = onDismiss,
-                ),
+                )
+                .windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -318,35 +320,17 @@ fun ReleasePromptDialog(
                         .padding(horizontal = 24.dp, vertical = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // 1. App logo on top
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(groupContainerColor)
-                            .border(0.75.dp, groupBorderColor, RoundedCornerShape(20.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_vibe_logo),
-                            contentDescription = stringResource(R.string.app_name),
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(16.dp)),
-                            contentScale = ContentScale.Crop,
-                        )
-                    }
+                    // 1. Release showcase banner
+                    ReleaseHeroBanner(
+                        versionLabel = activePrompt.versionName,
+                        isLightSurface = isLightSurface,
+                    )
 
                     Spacer(Modifier.height(16.dp))
 
-                    // 2. Adaptive Title & Subtitle
-                    val titleText = if (isFreshInstall) {
-                        stringResource(R.string.welcome_to_vibe_music)
-                    } else {
-                        stringResource(R.string.whats_new_in_vibe_music, "v${activePrompt.versionName}")
-                    }
+                    // 2. Title & Subtitle
                     Text(
-                        text = titleText,
+                        text = stringResource(R.string.welcome_to_vibe_music),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = primaryTextColor,
@@ -367,74 +351,9 @@ fun ReleasePromptDialog(
                         textAlign = TextAlign.Center,
                     )
 
-                    // 3. Inline GitHub Release Changelog Card
-                    if (changelogNotes.isNotEmpty()) {
-                        Spacer(Modifier.height(16.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(GROUP_CORNER_SHAPE)
-                                .background(groupContainerColor)
-                                .border(0.5.dp, groupBorderColor, GROUP_CORNER_SHAPE)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = stringResource(
-                                        R.string.release_changelog_header,
-                                        "v${activePrompt.versionName}",
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = primaryTextColor,
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 144.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                changelogNotes.forEach { bullet ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .padding(top = 6.dp)
-                                                .size(5.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary),
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            text = bullet,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = secondaryTextColor,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    Spacer(Modifier.height(18.dp))
 
-                    Spacer(Modifier.height(14.dp))
-
-                    // 4. Action Rows (Donate with UPI, Join Community, Star on GitHub)
+                    // 3 & 4. Action Rows (Changelog, Donate with UPI, Join Community, Star on GitHub)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -442,6 +361,24 @@ fun ReleasePromptDialog(
                             .background(groupContainerColor)
                             .border(0.5.dp, groupBorderColor, GROUP_CORNER_SHAPE),
                     ) {
+                        val cleanVer = activePrompt.versionName.removePrefix("v").trim()
+                        ReleaseActionRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            title = stringResource(R.string.release_action_view_changelog),
+                            subtitle = stringResource(R.string.release_changelog_header, "v$cleanVer"),
+                            badge = stringResource(R.string.whats_new_badge),
+                            primaryTextColor = primaryTextColor,
+                            secondaryTextColor = secondaryTextColor,
+                            rowModifier = Modifier.testTag("release_view_changelog_row"),
+                            onClick = { showChangelogDialog = true },
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 62.dp),
+                            thickness = 0.5.dp,
+                            color = dividerColor,
+                        )
+
                         // Donate with UPI — same title, subtitle, badge & UPI link as About section
                         ReleaseActionRow(
                             icon = Icons.Rounded.Favorite,
@@ -496,7 +433,8 @@ fun ReleasePromptDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
+                            .height(50.dp)
+                            .testTag("release_prompt_continue_button"),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -516,6 +454,14 @@ fun ReleasePromptDialog(
                 }
             }
         }
+
+        ReleaseChangelogDialog(
+            visible = showChangelogDialog,
+            versionName = activePrompt.versionName,
+            hazeState = hazeState,
+            onDismiss = { showChangelogDialog = false },
+            onOpenUrl = onOpenUrl,
+        )
     }
 }
 
@@ -535,6 +481,7 @@ fun BackupRestoreSummaryDialog(
     var retainedSummary by remember { mutableStateOf(summary) }
     if (summary != null) {
         retainedSummary = summary
+        BackHandler(onBack = onDismiss)
     }
 
     AnimatedVisibility(
@@ -870,10 +817,11 @@ private fun ReleaseActionRow(
     badge: String? = null,
     primaryTextColor: Color,
     secondaryTextColor: Color,
+    rowModifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
+        modifier = rowModifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -939,3 +887,79 @@ private fun ReleaseActionRow(
         )
     }
 }
+
+/**
+ * Full-width 16:9 promotional hero banner shown at the top of every new release,
+ * update prompt, and changelog modal.
+ */
+@Composable
+internal fun ReleaseHeroBanner(
+    versionLabel: String?,
+    isLightSurface: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cleanVersion = remember(versionLabel) {
+        versionLabel?.trim()?.removePrefix("v")?.takeIf { it.isNotEmpty() }
+    }
+    val bannerShape = RoundedCornerShape(18.dp)
+    val borderColor = if (isLightSurface) {
+        Color.Black.copy(alpha = 0.12f)
+    } else {
+        Color.White.copy(alpha = 0.16f)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(bannerShape)
+            .background(Color(0xFF101014))
+            .border(0.75.dp, borderColor, bannerShape)
+            .testTag("release_promo_banner"),
+    ) {
+        Image(
+            painter = painterResource(R.drawable.release_promo_banner),
+            contentDescription = stringResource(R.string.release_banner_content_description),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
+                    ),
+                ),
+        )
+        if (cleanVersion != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "v$cleanVersion",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+

@@ -26,12 +26,14 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -69,10 +71,37 @@ object InnerTubeXResolver {
     @Volatile
     var debugLogging: Boolean = false
 
+    @Volatile
     private var prefs: ConfigStore? = null
+    @Volatile
     private var poTokens: TokenProvider? = null
+    @Volatile
+    private var prewarmPoTokens: ((String) -> Unit)? = null
+    @Volatile
+    private var poTokenReadyCheck: (() -> Boolean)? = null
+    @Volatile
     private var playerDir: File? = null
     private var warmup: Job? = null
+
+    @Volatile
+    private var initExpected: Boolean = false
+    private val initCompleted = CompletableDeferred<Unit>()
+
+    /**
+     * Marks that the host platform will invoke [init] asynchronously at startup.
+     * [extract] then briefly awaits [init] instead of racing ahead with no
+     * PoToken provider or cached player config.
+     */
+    fun expectInit() {
+        initExpected = true
+    }
+
+    /** Whether startup initialization has finished (or is not expected on this platform). */
+    val isInitialized: Boolean
+        get() = !initExpected || initCompleted.isCompleted
+
+    /** Whether the platform's BotGuard PoToken minter is currently warm and ready. */
+    fun hasWarmPoToken(): Boolean = poTokenReadyCheck?.invoke() == true
 
     /**
      * @param filesDir where the preprocessed EJS players are kept.
@@ -80,12 +109,26 @@ object InnerTubeXResolver {
      *   WebView one. Null where there is none, which leaves the clients that
      *   need a PoToken out of the catalog.
      */
-    fun init(filesDir: File, store: ConfigStore, poTokenProvider: TokenProvider?) {
+    fun init(
+        filesDir: File,
+        store: ConfigStore,
+        poTokenProvider: TokenProvider?,
+        prewarmPoTokens: ((String) -> Unit)? = null,
+        poTokenReady: (() -> Boolean)? = null,
+        onInitialized: (() -> Unit)? = null,
+    ) {
         prefs = store
         poTokens = poTokenProvider
+        this.prewarmPoTokens = prewarmPoTokens
+        this.poTokenReadyCheck = poTokenReady
         playerDir = File(filesDir, "innertubex_players").apply { mkdirs() }
         scope.launch {
-            cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
+            try {
+                cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
+            } finally {
+                initCompleted.complete(Unit)
+                onInitialized?.invoke()
+            }
             warm(WARM_DELAY_MS)
         }
     }
@@ -103,8 +146,12 @@ object InnerTubeXResolver {
             val start = MonotonicClock.nowMs()
             runCatching {
                 innerTube.cookie = Innertube.cookie
-                innerTube.visitorData = Innertube.ensureVisitorData()
+                val visitorData = Innertube.ensureVisitorData()
+                innerTube.visitorData = visitorData
                 innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+                if (!visitorData.isNullOrBlank()) {
+                    prewarmPoTokens?.invoke(visitorData)
+                }
                 if (prewarmExtractor) {
                     extractor.prewarm()
                 }
@@ -150,17 +197,19 @@ object InnerTubeXResolver {
         }
     }
 
-    private val http = HttpClient(OkHttp) {
-        engine { preconfigured = Http.client }
-        install(ContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true })
+    private val http by lazy {
+        HttpClient(OkHttp) {
+            engine { preconfigured = Http.client }
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true })
+            }
+            install(HttpTimeout) {
+                requestTimeoutMillis = 30_000
+                connectTimeoutMillis = 15_000
+                socketTimeoutMillis = 20_000
+            }
+            expectSuccess = false
         }
-        install(HttpTimeout) {
-            requestTimeoutMillis = 30_000
-            connectTimeoutMillis = 15_000
-            socketTimeoutMillis = 20_000
-        }
-        expectSuccess = false
     }
 
     private val logger = InnerTubeLogger { event ->
@@ -188,16 +237,18 @@ object InnerTubeXResolver {
             set(value) { prefs?.putString("etag", value) }
     }
 
-    private val innerTube = InnerTube(http, logger = logger)
-    private val remoteStore = RemotePlayerConfigStore(http, repository, logger)
-    private val cipherService = YouTubeCipherService(http, remoteStore, logger)
-    private val extractor = InnerTubeExtractor(
-        configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger),
-        cipherService = cipherService,
-        innerTube = innerTube,
-        tokenProvider = tokenProvider,
-        logger = logger,
-    )
+    private val innerTube by lazy { InnerTube(http, logger = logger) }
+    private val remoteStore by lazy { RemotePlayerConfigStore(http, repository, logger) }
+    private val cipherService by lazy { YouTubeCipherService(http, remoteStore, logger) }
+    private val extractor by lazy {
+        InnerTubeExtractor(
+            configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger),
+            cipherService = cipherService,
+            innerTube = innerTube,
+            tokenProvider = tokenProvider,
+            logger = logger,
+        )
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -223,6 +274,9 @@ object InnerTubeXResolver {
         skipClients: Set<String> = emptySet(),
         requireM4a: Boolean = false,
     ): Extracted? {
+        if (initExpected && !initCompleted.isCompleted) {
+            withTimeoutOrNull(INIT_WAIT_TIMEOUT_MS) { initCompleted.await() }
+        }
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()
         innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
@@ -294,7 +348,8 @@ object InnerTubeXResolver {
     private const val LOW_KBPS = 64
     private const val EXCLUDE_MS = 10 * 60 * 1000L
     private const val MAX_REMEMBERED = 64
-    /** Off the cold-start path; wait until initial Home UI settles. */
-    private const val WARM_DELAY_MS = 8_000L
+    /** Off the cold-start path; wait briefly for first frame, then prewarm BotGuard promptly. */
+    private const val WARM_DELAY_MS = 500L
+    private const val INIT_WAIT_TIMEOUT_MS = 5_000L
     private const val KEPT_PLAYERS = 3
 }

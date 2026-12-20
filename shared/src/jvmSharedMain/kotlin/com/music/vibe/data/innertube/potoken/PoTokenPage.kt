@@ -211,9 +211,9 @@ const val PO_TOKEN_HTML = """<!DOCTYPE html>
         throw new Error('ODM:Invalid - result is not Uint8Array, got: ' + Object.prototype.toString.call(result));
       }
 
-      // Validate token size (expected 110-128 bytes per BgUtils documentation)
-      if (result.length < 100 || result.length > 140) {
-        console.warn('[obtainPoToken] Token size ' + result.length + ' bytes may be outside expected range (110-128)');
+      // Validate token size (modern BotGuard minters routinely produce ~100-600 byte tokens)
+      if (result.length < 64 || result.length > 1024) {
+        console.warn('[obtainPoToken] Token size ' + result.length + ' bytes is outside expected range (64-1024)');
       }
 
       return result;

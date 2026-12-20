@@ -104,6 +104,9 @@ object LyricsRepository {
         /** Lets callers turn a cancelled race loser back into "not fetched". */
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
     ): Result? = coroutineScope {
+        if (videoId.startsWith("http://") || videoId.startsWith("https://")) {
+            return@coroutineScope null
+        }
         val sequence = (order + LyricsSource.offered)
             .distinct()
             .filter { it in sources && !it.hidden }

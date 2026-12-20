@@ -49,20 +49,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.music.vibe.ui.icons.VibeMusicIcons
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
@@ -73,14 +82,20 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.music.vibe.data.model.CARD_ART_PX
 import com.music.vibe.data.model.HEADER_ART_PX
 import com.music.vibe.data.model.HomeChip
@@ -110,6 +125,9 @@ import com.music.vibe.ui.components.trackColumnWidth
 import com.music.vibe.ui.player.MeshGradientBackground
 import com.music.vibe.ui.player.MeshPalette
 import com.music.vibe.ui.theme.ArtworkPalette
+import com.music.vibe.ui.theme.NeonGlassTokens
+import com.music.vibe.ui.theme.SongNeonColors
+import com.music.vibe.ui.theme.neonBoost
 import com.music.vibe.ui.theme.rememberArtworkPalette
 
 /** How far the Listen now heading and feed sit above the shared top inset. */
@@ -176,9 +194,11 @@ fun HomeScreen(
                 shelf.items.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
             }
     }
-    var lastFeedArtUrl by remember { mutableStateOf<String?>(null) }
-    if (firstShelfArtUrl != null) {
-        lastFeedArtUrl = firstShelfArtUrl
+    var lastFeedArtUrl by remember { mutableStateOf(firstShelfArtUrl) }
+    LaunchedEffect(firstShelfArtUrl) {
+        if (firstShelfArtUrl != null) {
+            lastFeedArtUrl = firstShelfArtUrl
+        }
     }
     val activeHeaderArtUrl = currentSong?.thumbnailUrl?.takeIf { it.isNotBlank() }
         ?: firstShelfArtUrl
@@ -189,7 +209,14 @@ fun HomeScreen(
         dark = isDark,
         artPx = CARD_ART_PX,
     )
-    val scrollFade by remember(listState) {
+    val songNeon = remember(headerPalette, activeHeaderArtUrl, isDark) {
+        NeonGlassTokens.songNeonColors(
+            palette = headerPalette,
+            hasArtwork = activeHeaderArtUrl != null,
+            isDark = isDark,
+        )
+    }
+    val scrollFadeState = remember(listState) {
         derivedStateOf {
             when {
                 listState.firstVisibleItemIndex > 1 -> 0f
@@ -217,12 +244,13 @@ fun HomeScreen(
 
             HomeTopArtworkGradient(
                 palette = headerPalette,
+                neon = songNeon,
                 hasArtwork = activeHeaderArtUrl != null,
                 isDark = isDark,
-                scrollFade = scrollFade,
+                scrollFadeProvider = { scrollFadeState.value },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(460.dp)
+                    .height(520.dp)
                     .align(Alignment.TopCenter),
             )
 
@@ -249,13 +277,18 @@ fun HomeScreen(
                             chips = chips,
                             selectedChip = selectedChip,
                             onChipClick = onChipClick,
+                            neon = songNeon,
                             isDark = isDark,
                         )
                     }
                 }
                 if (!signedIn && onSignIn != null) {
                     item(key = "home_sign_in_banner") {
-                        SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(bottom = 8.dp))
+                        SignInBanner(
+                            onSignIn = onSignIn,
+                            neon = songNeon,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
                     }
                 }
                 when (state) {
@@ -455,6 +488,7 @@ private fun RecentShelf(
                 items(
                     items = columns,
                     key = { chunk -> chunk.firstOrNull()?.let { it.videoId ?: it.browseId ?: it.title } ?: chunk.hashCode() },
+                    contentType = { "recent_track_column" },
                 ) { column ->
                     Column(Modifier.width(columnWidth)) {
                         column.forEach { item ->
@@ -478,6 +512,7 @@ private fun RecentShelf(
                 items(
                     items = shelf.items,
                     key = { it.videoId ?: it.browseId ?: (it.title + "_" + it.thumbnailUrl) },
+                    contentType = { "recent_hero_card" },
                 ) { item ->
                     val isCurrent = item.matchesCurrentlyPlaying(currentSong)
                     HeroCard(
@@ -597,7 +632,7 @@ fun CompactTrackRow(
     ) {
         Box(Modifier.size(48.dp)) {
             AsyncImage(
-                model = thumbnailUrl.artworkAt(ROW_ART_PX),
+                model = com.music.vibe.ui.components.rememberSizedArtworkRequest(thumbnailUrl, ROW_ART_PX),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -632,7 +667,7 @@ fun CompactTrackRow(
 }
 
 /**
- * Listen now's large heading, with the wordmark stacked above it.
+ * Listen now's large heading, with the glowing neon waveform mark stacked above it.
  *
  * Only the home tab carries it — the top bar no longer shows the logo, so this
  * is where the app's mark lives. Its height is taken from the heading's own
@@ -642,150 +677,351 @@ fun CompactTrackRow(
 @Composable
 private fun HomeTitle(title: String, modifier: Modifier = Modifier) {
     val style = MaterialTheme.typography.displayLarge
-    val logoHeight = with(LocalDensity.current) { (style.fontSize * LOGO_TO_FONT).toDp() }
-    val cornerRadius = logoHeight * 0.28f
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val markHeight = with(LocalDensity.current) { (style.fontSize * 1.15f).toDp() }
+    val greetingColor = if (isDark) Color(0xFFE0DCE8) else MaterialTheme.colorScheme.onBackground
+
     Column(modifier = modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp)) {
-        androidx.compose.foundation.Image(
-            painter = painterResource(Res.drawable.ic_vibe_logo),
-            contentDescription = "Vibe Music",
-            contentScale = ContentScale.Crop,
+        NeonWaveformMark(
             modifier = Modifier
                 .testTag("vibe_home_logo")
-                .padding(bottom = 10.dp)
-                .size(logoHeight)
-                .clip(RoundedCornerShape(cornerRadius)),
+                .padding(bottom = 12.dp)
+                .size(width = markHeight * 1.36f, height = markHeight),
         )
         Text(
             text = title,
-            style = style,
-            color = MaterialTheme.colorScheme.onBackground,
+            style = style.copy(fontWeight = FontWeight.W800),
+            color = greetingColor,
         )
     }
 }
 
 /**
- * YouTube Music-style dynamic top atmospheric color gradient that shifts hues
- * smoothly based on the currently playing track's album art (or lead Home item
- * artwork) and dissolves into the dark theme background.
+ * Glowing hollow double-walled neon V-waveform emblem rendered natively in Compose Canvas,
+ * matching the nested V monogram, top-right curl, flanking pulse waves, and cyan-to-magenta
+ * diagonal bloom from the reference visual.
+ */
+@Composable
+private fun NeonWaveformMark(modifier: Modifier = Modifier) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cachedDrawModifier = remember(isDark) {
+        Modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) {
+                return@drawWithCache onDrawBehind { }
+            }
+
+            fun x(sx: Float): Float = w * (0.02f + sx * 0.96f)
+            fun y(sy: Float): Float = h * (0.07f + sy * 0.86f)
+
+            val outerWidth = (h * 0.068f).coerceAtLeast(3.0f)
+            val innerWidth = (outerWidth * 0.44f).coerceAtLeast(1.25f)
+
+            val layerPaint = Paint()
+            val path1Main = Path().apply {
+                moveTo(x(0.000f), y(0.514f))
+                lineTo(x(0.052f), y(0.514f))
+                cubicTo(x(0.088f), y(0.514f), x(0.100f), y(0.315f), x(0.132f), y(0.315f))
+                cubicTo(x(0.168f), y(0.315f), x(0.192f), y(0.785f), x(0.228f), y(0.785f))
+                cubicTo(x(0.256f), y(0.785f), x(0.264f), y(0.520f), x(0.258f), y(0.410f))
+                cubicTo(x(0.252f), y(0.280f), x(0.244f), y(0.140f), x(0.250f), y(0.062f))
+                cubicTo(x(0.256f), y(0.004f), x(0.280f), y(-0.002f), x(0.302f), y(-0.002f))
+                cubicTo(x(0.328f), y(-0.002f), x(0.346f), y(0.016f), x(0.360f), y(0.068f))
+                lineTo(x(0.474f), y(0.635f))
+                cubicTo(x(0.486f), y(0.692f), x(0.498f), y(0.692f), x(0.510f), y(0.635f))
+                lineTo(x(0.646f), y(0.068f))
+                cubicTo(x(0.662f), y(0.010f), x(0.684f), y(-0.002f), x(0.710f), y(-0.002f))
+                cubicTo(x(0.738f), y(-0.002f), x(0.758f), y(0.028f), x(0.754f), y(0.082f))
+            }
+
+            val topRightCurlCap = Path().apply {
+                moveTo(x(0.754f), y(0.064f))
+                lineTo(x(0.754f), y(0.098f))
+            }
+
+            val topLeftArchClear = Path().apply {
+                moveTo(x(0.250f), y(0.110f))
+                lineTo(x(0.250f), y(0.062f))
+                cubicTo(x(0.256f), y(0.004f), x(0.280f), y(-0.002f), x(0.302f), y(-0.002f))
+                cubicTo(x(0.328f), y(-0.002f), x(0.346f), y(0.016f), x(0.360f), y(0.068f))
+                lineTo(x(0.375f), y(0.140f))
+            }
+
+            val path2Left = Path().apply {
+                moveTo(x(0.275f), y(0.072f))
+                lineTo(x(0.456f), y(0.922f))
+            }
+
+            val crossingClear = Path().apply {
+                moveTo(x(0.322f), y(0.310f))
+                lineTo(x(0.456f), y(0.922f))
+            }
+
+            val path2ApexToSpike = Path().apply {
+                moveTo(x(0.456f), y(0.922f))
+                cubicTo(x(0.474f), y(1.002f), x(0.510f), y(1.002f), x(0.528f), y(0.922f))
+                lineTo(x(0.723f), y(0.236f))
+                lineTo(x(0.735f), y(0.236f))
+                lineTo(x(0.752f), y(0.430f))
+            }
+
+            val path2Right = Path().apply {
+                moveTo(x(0.748f), y(0.390f))
+                lineTo(x(0.770f), y(0.672f))
+                cubicTo(x(0.776f), y(0.728f), x(0.800f), y(0.728f), x(0.812f), y(0.672f))
+                lineTo(x(0.850f), y(0.415f))
+                cubicTo(x(0.862f), y(0.358f), x(0.896f), y(0.358f), x(0.908f), y(0.415f))
+                cubicTo(x(0.922f), y(0.478f), x(0.934f), y(0.514f), x(0.964f), y(0.514f))
+                lineTo(x(1.000f), y(0.514f))
+            }
+
+            val glowGradient = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFF56F2FF),
+                    0.48f to Color(0xFFAD87FF),
+                    1.00f to Color(0xFFFF74E6),
+                ),
+                start = Offset(w * 0.16f, h * 0.92f),
+                end = Offset(w * 0.86f, h * 0.10f),
+            )
+
+            val wallGradient = Brush.linearGradient(
+                colorStops = if (isDark) {
+                    arrayOf(
+                        0.00f to Color(0xFFCFFEFF),
+                        0.46f to Color(0xFFEEE8FF),
+                        1.00f to Color(0xFFFFDEFC),
+                    )
+                } else {
+                    arrayOf(
+                        0.00f to Color(0xFF00A8C8),
+                        0.46f to Color(0xFF7B4DFF),
+                        1.00f to Color(0xFFD6258F),
+                    )
+                },
+                start = Offset(w * 0.16f, h * 0.92f),
+                end = Offset(w * 0.86f, h * 0.10f),
+            )
+
+            val glowOuterAlpha = if (isDark) 0.22f else 0.14f
+            val glowInnerAlpha = if (isDark) 0.44f else 0.26f
+            val glowOuterRound = Stroke(width = outerWidth * 3.1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val glowOuterSquare = Stroke(width = outerWidth * 3.1f, cap = StrokeCap.Square, join = StrokeJoin.Round)
+            val glowOuterBevel = Stroke(width = outerWidth * 3.1f, cap = StrokeCap.Butt, join = StrokeJoin.Bevel)
+            val glowInnerRound = Stroke(width = outerWidth * 1.85f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val glowInnerSquare = Stroke(width = outerWidth * 1.85f, cap = StrokeCap.Square, join = StrokeJoin.Round)
+            val glowInnerBevel = Stroke(width = outerWidth * 1.85f, cap = StrokeCap.Butt, join = StrokeJoin.Bevel)
+
+            val outerRound = Stroke(width = outerWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val outerButt = Stroke(width = outerWidth, cap = StrokeCap.Butt, join = StrokeJoin.Round)
+            val outerSquare = Stroke(width = outerWidth, cap = StrokeCap.Square, join = StrokeJoin.Round)
+            val outerSpike = Stroke(width = outerWidth, cap = StrokeCap.Butt, join = StrokeJoin.Bevel)
+
+            val innerRound = Stroke(width = innerWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val innerSquare = Stroke(width = innerWidth, cap = StrokeCap.Square, join = StrokeJoin.Round)
+            val innerSpike = Stroke(width = innerWidth, cap = StrokeCap.Butt, join = StrokeJoin.Bevel)
+            val crossingClearStroke = Stroke(width = outerWidth * 1.06f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val saveBounds = Rect(Offset.Zero, size)
+
+            onDrawBehind {
+                drawPath(path = path1Main, brush = glowGradient, alpha = glowOuterAlpha, style = glowOuterRound)
+                drawPath(path = topRightCurlCap, brush = glowGradient, alpha = glowOuterAlpha, style = glowOuterSquare)
+                drawPath(path = path2Left, brush = glowGradient, alpha = glowOuterAlpha, style = glowOuterRound)
+                drawPath(path = path2ApexToSpike, brush = glowGradient, alpha = glowOuterAlpha, style = glowOuterBevel)
+                drawPath(path = path2Right, brush = glowGradient, alpha = glowOuterAlpha, style = glowOuterRound)
+
+                drawPath(path = path1Main, brush = glowGradient, alpha = glowInnerAlpha, style = glowInnerRound)
+                drawPath(path = topRightCurlCap, brush = glowGradient, alpha = glowInnerAlpha, style = glowInnerSquare)
+                drawPath(path = path2Left, brush = glowGradient, alpha = glowInnerAlpha, style = glowInnerRound)
+                drawPath(path = path2ApexToSpike, brush = glowGradient, alpha = glowInnerAlpha, style = glowInnerBevel)
+                drawPath(path = path2Right, brush = glowGradient, alpha = glowInnerAlpha, style = glowInnerRound)
+
+                drawContext.canvas.saveLayer(saveBounds, layerPaint)
+                try {
+                    drawPath(path = path1Main, brush = wallGradient, alpha = 0.97f, style = outerRound)
+                    drawPath(path = topRightCurlCap, brush = wallGradient, alpha = 0.97f, style = outerSquare)
+                    drawPath(path = path1Main, color = Color.Transparent, blendMode = BlendMode.Clear, style = innerRound)
+                    drawPath(path = topRightCurlCap, color = Color.Transparent, blendMode = BlendMode.Clear, style = innerSquare)
+
+                    drawPath(
+                        path = crossingClear,
+                        color = Color.Transparent,
+                        blendMode = BlendMode.Clear,
+                        style = crossingClearStroke,
+                    )
+
+                    drawPath(path = path2Left, brush = wallGradient, alpha = 0.97f, style = outerButt)
+                    drawPath(path = path2ApexToSpike, brush = wallGradient, alpha = 0.97f, style = outerSpike)
+                    drawPath(path = path2Right, brush = wallGradient, alpha = 0.97f, style = outerRound)
+
+                    drawPath(path = path2Left, color = Color.Transparent, blendMode = BlendMode.Clear, style = innerRound)
+                    drawPath(path = path2ApexToSpike, color = Color.Transparent, blendMode = BlendMode.Clear, style = innerSpike)
+                    drawPath(path = path2Right, color = Color.Transparent, blendMode = BlendMode.Clear, style = innerRound)
+
+                    drawPath(path = topLeftArchClear, color = Color.Transparent, blendMode = BlendMode.Clear, style = innerRound)
+                } finally {
+                    drawContext.canvas.restore()
+                }
+            }
+        }
+    }
+    Box(modifier = modifier.then(cachedDrawModifier))
+}
+
+/**
+ * Dynamic top atmospheric neon gradient that amplifies hues from the currently playing
+ * track's album art (or lead Home item artwork) into a deep multi-layered glow that
+ * dissolves seamlessly into the page background.
  */
 @Composable
 private fun HomeTopArtworkGradient(
     palette: ArtworkPalette,
+    neon: SongNeonColors,
     hasArtwork: Boolean,
     isDark: Boolean,
-    scrollFade: Float,
+    scrollFadeProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     val bg = MaterialTheme.colorScheme.background
     val baseAccent = if (hasArtwork) {
-        palette.accent
+        palette.accent.neonBoost(minSaturation = 0.66f, targetLightness = if (isDark) 0.44f else 0.58f)
     } else if (isDark) {
-        Color(0xFF1E5B6E)
+        NeonGlassTokens.NeonVioletDeep
     } else {
         MaterialTheme.colorScheme.primary
     }
     val baseWash = if (hasArtwork) {
-        palette.wash
+        palette.wash.neonBoost(minSaturation = 0.56f, targetLightness = if (isDark) 0.30f else 0.72f)
     } else if (isDark) {
-        Color(0xFF102A36)
+        NeonGlassTokens.NeonIndigoDeep
     } else {
         MaterialTheme.colorScheme.surfaceVariant
     }
-    val topAlpha = (if (isDark) 0.44f else 0.24f) * scrollFade
-    val midAlpha = (if (isDark) 0.68f else 0.36f) * scrollFade
-    val lowAlpha = (if (isDark) 0.32f else 0.16f) * scrollFade
+    val secondaryGlow = if (hasArtwork) {
+        neon.secondary.copy(alpha = if (isDark) 0.22f else 0.10f)
+    } else {
+        NeonGlassTokens.NeonMagenta.copy(alpha = if (isDark) 0.22f else 0.08f)
+    }
+
+    val topAlpha = if (isDark) 0.74f else 0.28f
+    val midAlpha = if (isDark) 0.62f else 0.34f
+    val lowAlpha = if (isDark) 0.26f else 0.12f
+
+    val verticalBrush = remember(baseAccent, baseWash, bg, isDark) {
+        Brush.verticalGradient(
+            0.00f to baseAccent.copy(alpha = topAlpha),
+            0.28f to baseWash.copy(alpha = midAlpha),
+            0.66f to baseWash.copy(alpha = lowAlpha),
+            1.00f to bg.copy(alpha = 0f),
+        )
+    }
+    val primaryRadialBrush = remember(baseAccent, baseWash, isDark) {
+        Brush.radialGradient(
+            colors = listOf(
+                baseAccent.copy(alpha = topAlpha * 0.72f),
+                baseWash.copy(alpha = midAlpha * 0.38f),
+                Color.Transparent,
+            ),
+            center = Offset(220f, 120f),
+            radius = 980f,
+        )
+    }
+    val secondaryRadialBrush = remember(secondaryGlow) {
+        Brush.radialGradient(
+            colors = listOf(
+                secondaryGlow,
+                Color.Transparent,
+            ),
+            center = Offset(920f, 80f),
+            radius = 760f,
+        )
+    }
 
     Box(
         modifier = modifier
-            .background(
-                brush = Brush.verticalGradient(
-                    0.00f to baseAccent.copy(alpha = topAlpha),
-                    0.34f to baseWash.copy(alpha = midAlpha),
-                    0.68f to baseWash.copy(alpha = lowAlpha),
-                    1.00f to bg.copy(alpha = 0f),
-                ),
-            )
-            .background(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        baseAccent.copy(alpha = topAlpha * 0.75f),
-                        baseWash.copy(alpha = midAlpha * 0.45f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(180f, 80f),
-                    radius = 950f,
-                ),
-            ),
+            .graphicsLayer { alpha = scrollFadeProvider() }
+            .background(brush = verticalBrush)
+            .background(brush = primaryRadialBrush)
+            .background(brush = secondaryRadialBrush),
     )
 }
 
 /**
- * Horizontally scrollable YouTube Music-inspired mood filter chips (`Focus`,
- * `Workout`, `Relax`, `Energize`, etc.) anchored inside the dynamic top gradient.
+ * Horizontally scrollable glass mood pills (`Relax`, `Workout`, `Energize`, `Feel good`)
+ * matching the Sign-In card's frosted iridescent sheen and dynamic song-derived neon borders.
  */
 @Composable
 private fun HomeMoodChipsRow(
     chips: List<HomeChip>,
     selectedChip: HomeChip?,
     onChipClick: (HomeChip) -> Unit,
+    neon: SongNeonColors,
     isDark: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val pillShape = remember { RoundedCornerShape(percent = 50) }
+    val baseFill = remember(isDark) {
+        if (isDark) {
+            Color(0xFF171620).copy(alpha = 0.80f)
+        } else {
+            Color(0xFFF3F3FA).copy(alpha = 0.88f)
+        }
+    }
+    val contentColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+    val unselectedSheen = neon.sheenBrush(isDark = isDark, intensity = 0.88f)
+    val selectedSheen = neon.sheenBrush(isDark = isDark, intensity = 1.48f)
+    val unselectedBorder = neon.borderBrush(isDark = isDark, intensity = 0.92f)
+    val selectedBorder = neon.borderBrush(isDark = isDark, intensity = 1.55f)
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
+            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         chips.forEach { chip ->
-            val selected = selectedChip != null &&
-                selectedChip.title.equals(chip.title, ignoreCase = true)
-            val shape = RoundedCornerShape(10.dp)
-            val containerColor = when {
-                selected && isDark -> Color.White
-                selected && !isDark -> Color(0xFF141416)
-                isDark -> Color.White.copy(alpha = 0.10f)
-                else -> Color.Black.copy(alpha = 0.06f)
-            }
-            val borderColor = when {
-                selected -> Color.Transparent
-                isDark -> Color.White.copy(alpha = 0.16f)
-                else -> Color.Black.copy(alpha = 0.12f)
-            }
-            val contentColor = when {
-                selected && isDark -> Color(0xFF0E0E12)
-                selected && !isDark -> Color.White
-                else -> MaterialTheme.colorScheme.onBackground
-            }
-            Box(
-                modifier = Modifier
-                    .clip(shape)
-                    .background(containerColor, shape)
-                    .border(width = 0.75.dp, color = borderColor, shape = shape)
-                    .clickable { onChipClick(chip) }
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = chip.title,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = contentColor,
-                    maxLines = 1,
-                )
+            key(chip.title) {
+                val selected = selectedChip != null &&
+                    selectedChip.title.equals(chip.title, ignoreCase = true)
+                val clickHandler = remember(chip, onChipClick) { { onChipClick(chip) } }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(pillShape)
+                        .clickable(onClick = clickHandler),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(38.dp)
+                            .clip(pillShape)
+                            .background(baseFill, pillShape)
+                            .background(if (selected) selectedSheen else unselectedSheen, pillShape)
+                            .border(
+                                width = if (selected) 1.5.dp else 0.95.dp,
+                                brush = if (selected) selectedBorder else unselectedBorder,
+                                shape = pillShape,
+                            )
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = chip.title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            ),
+                            color = contentColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
 }
-
-/** The wordmark's height against the heading's font size. */
-private const val LOGO_TO_FONT = 1.45f
-
-/** ic_logo's viewport, 730 x 484. */
-private const val LOGO_ASPECT = 730f / 484f
 
 /**
  * Shared by the home feed, Explore and Library so headings line up across tabs.
@@ -795,7 +1031,12 @@ private const val LOGO_ASPECT = 730f / 484f
  * Home and Explore never pass it, so their heading is unchanged.
  */
 @Composable
-internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() -> Unit)? = null) {
+internal fun SectionHeader(
+    title: String,
+    subtitle: String = "",
+    onShowAll: (() -> Unit)? = null,
+    onNavigate: (() -> Unit)? = null,
+) {
     val displayTitle = localizeShelfTitle(title)
     val displaySubtitle = localizeShelfSubtitle(subtitle)
     Row(
@@ -807,16 +1048,20 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
         Column(Modifier.weight(1f)) {
             Text(
                 text = displayTitle,
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (displaySubtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = displaySubtitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = displaySubtitle.uppercase(Locale.getDefault()),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.85.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.86f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -830,6 +1075,15 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
                 modifier = Modifier
                     .clickable(onClick = onShowAll)
                     .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+            )
+        } else if (onNavigate != null) {
+            Icon(
+                imageVector = VibeMusicIcons.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .size(24.dp)
+                    .clickable(onClick = onNavigate),
             )
         }
     }
@@ -1029,6 +1283,7 @@ private fun HeroShelf(
             items(
                 items = shelf.items,
                 key = { it.videoId ?: it.browseId ?: (it.title + "_" + it.thumbnailUrl) },
+                contentType = { "hero_card" },
             ) { item ->
                 val isCurrent = item.matchesCurrentlyPlaying(currentSong)
                 HeroCard(
@@ -1055,21 +1310,40 @@ private fun HeroCard(
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
 ) {
+    val cardShape = RoundedCornerShape(22.dp)
     Box(
         modifier = modifier
             .aspectRatio(HERO_CARD_RATIO)
-            .clip(RoundedCornerShape(18.dp))
-            .thumbnailBorder(RoundedCornerShape(18.dp))
+            .clip(cardShape)
+            .border(0.75.dp, Color.White.copy(alpha = 0.14f), cardShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress),
     ) {
         AsyncImage(
-            model = item.thumbnailUrl.artworkAt(HEADER_ART_PX),
+            model = com.music.vibe.ui.components.rememberSizedArtworkRequest(item.thumbnailUrl, CARD_ART_PX),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
+        // Visual play badge in the top-left corner; card tap/long-press behavior remains unified.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(12.dp)
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.36f))
+                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.92f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
         if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
         Column(
             modifier = Modifier
@@ -1077,24 +1351,27 @@ private fun HeroCard(
                 .align(Alignment.BottomStart)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+                        0.00f to Color.Transparent,
+                        0.36f to Color.Black.copy(alpha = 0.44f),
+                        1.00f to Color.Black.copy(alpha = 0.88f),
                     ),
                 )
-                .padding(start = 16.dp, end = 16.dp, top = 34.dp, bottom = 14.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 44.dp, bottom = 16.dp),
         ) {
             Text(
                 text = item.title,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = if (isCurrent) PlayingAccent else Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (item.subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
                 val displaySubtitle = localizeCardSubtitle(item.subtitle)
                 Text(
                     text = displaySubtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = Color.White.copy(alpha = 0.80f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1119,17 +1396,19 @@ internal fun Shelf(
     leadingCard: (@Composable () -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    onHeaderNavigate: (() -> Unit)? = null,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.subtitle, onNavigate = onHeaderNavigate)
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            leadingCard?.let { card -> item(key = "leading") { card() } }
+            leadingCard?.let { card -> item(key = "leading", contentType = "leading_card") { card() } }
             items(
                 items = shelf.items,
                 key = { it.videoId ?: it.browseId ?: (it.title + "_" + it.thumbnailUrl) },
+                contentType = { "shelf_card" },
             ) { item ->
                 val isCurrent = item.matchesCurrentlyPlaying(currentSong)
                 ShelfCard(
@@ -1307,7 +1586,7 @@ internal fun ShelfCard(
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 ) {
                     AsyncImage(
-                        model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
+                        model = com.music.vibe.ui.components.rememberSizedArtworkRequest(item.thumbnailUrl, CARD_ART_PX),
                         contentDescription = null,
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

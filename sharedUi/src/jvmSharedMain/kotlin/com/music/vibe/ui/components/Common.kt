@@ -90,7 +90,15 @@ import com.music.vibe.data.model.artworkAt
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.border
+import com.music.vibe.ui.theme.NeonGlassTokens
+import com.music.vibe.ui.theme.SongNeonColors
 
 /**
  * The left and right inset every page's content sits at — the artist page's
@@ -162,8 +170,8 @@ private const val HERO_CARD_FRACTION = 0.70f
  */
 private val HERO_CARD_MAX_WIDTH = 320.dp
 
-/** A lead-shelf card's proportions: a touch taller than it is wide. */
-const val HERO_CARD_RATIO = 0.92f
+/** A lead-shelf card's proportions: tall editorial portrait card matching the mockup. */
+const val HERO_CARD_RATIO = 0.82f
 
 /**
  * How wide a lead-shelf card should be in a row [available] wide — the shared
@@ -535,7 +543,7 @@ private fun SongRowContent(
         } else {
             Box(Modifier.size(52.dp)) {
                 AsyncImage(
-                    model = com.music.vibe.ui.player.rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX),
+                    model = rememberSongArtworkRequest(song, ROW_ART_PX),
                     contentDescription = null,
                     modifier = Modifier
                         .matchParentSize()
@@ -766,25 +774,44 @@ fun PullToRefresh(
     }
 }
 
-/** Slim dismissible-looking prompt shown atop Home while signed out. */
+/** Frosted iridescent sign-in card shown atop Home while signed out. */
 @Composable
-fun SignInBanner(onSignIn: () -> Unit, modifier: Modifier = Modifier) {
+fun SignInBanner(
+    onSignIn: () -> Unit,
+    modifier: Modifier = Modifier,
+    neon: SongNeonColors = NeonGlassTokens.DefaultSongNeonColors,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardShape = remember { RoundedCornerShape(22.dp) }
+    val pillShape = remember { RoundedCornerShape(percent = 50) }
+    val baseFill = remember(isDark) {
+        if (isDark) Color(0xFF171620).copy(alpha = 0.84f) else Color(0xFFF3F3FA).copy(alpha = 0.92f)
+    }
+    val sheenBrush = neon.sheenBrush(isDark = isDark)
+    val borderBrush = neon.borderBrush(isDark = isDark)
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp)
+            .clip(cardShape)
+            .background(baseFill, cardShape)
+            .background(sheenBrush, cardShape)
+            .border(0.95.dp, borderBrush, cardShape)
             .clickable(onClick = onSignIn)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .testTag("home_sign_in_banner")
+            .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 text = stringResource(Res.string.sign_in_youtube_music),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = stringResource(Res.string.personalized_recommendations),
                 style = MaterialTheme.typography.bodyMedium,
@@ -794,7 +821,24 @@ fun SignInBanner(onSignIn: () -> Unit, modifier: Modifier = Modifier) {
             )
         }
         Spacer(Modifier.width(12.dp))
-        Button(onClick = onSignIn) { Text(stringResource(Res.string.sign_in)) }
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(pillShape)
+                .background(neon.pearlescentBrush, pillShape)
+                .border(0.75.dp, Color.White.copy(alpha = 0.65f), pillShape)
+                .clickable(onClick = onSignIn)
+                .testTag("home_sign_in_button")
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(Res.string.sign_in),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color(0xFF141418),
+                maxLines = 1,
+            )
+        }
     }
 }
 

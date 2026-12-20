@@ -43,8 +43,10 @@ object TtmlLyrics {
      */
     private const val BACKGROUND_ROLE = "x-bg"
 
-    fun parse(ttml: String): List<LyricLine> = runCatching {
-        val factory = DocumentBuilderFactory.newInstance().apply {
+    fun parse(ttml: String): List<LyricLine> {
+        LyricsNativeHooks.parseTtml?.invoke(ttml)?.let { return it }
+        return runCatching {
+            val factory = DocumentBuilderFactory.newInstance().apply {
             // The document declares four namespaces and we address attributes
             // by their qualified names (ttm:agent), so leave prefixes intact.
             isNamespaceAware = false
@@ -79,7 +81,8 @@ object TtmlLyrics {
         val sides = lineAlignments(sung.map { it.second }, agentTypes(document))
         sung.mapIndexed { index, (line, _) -> line.copy(alignment = sides[index]) }
             .withInstrumentalGaps()
-    }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList())
+    }
 
     /** One optional parser feature, set if this parser has it. */
     private fun DocumentBuilderFactory.harden(feature: String, value: Boolean = true) {

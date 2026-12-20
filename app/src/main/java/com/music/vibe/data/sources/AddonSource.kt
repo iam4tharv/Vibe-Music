@@ -3,6 +3,7 @@ package com.music.vibe.data.sources
 import com.music.vibe.data.TrackLog
 import com.music.vibe.data.model.Song
 import com.music.vibe.data.settings.AppSettings
+import com.music.vibe.data.sources.addon.AddonAccessDenied
 import com.music.vibe.data.sources.addon.AddonClient
 import com.music.vibe.data.sources.addon.AddonException
 import com.music.vibe.data.sources.addon.AddonManifest
@@ -36,9 +37,12 @@ class AddonSource(
 
     override val configId: String get() = config.id
     override val kind: SourceKind get() = config.kind
-    override val displayName: String get() = config.displayName
+    override val displayName: String get() = if (config.kind.isHidden) config.kind.label else config.displayName
 
-    private val client = AddonClient(config.baseUrl)
+    private val client = AddonClient(config.baseUrl, redactHost = config.kind.isHidden)
+
+    /** True while a 401/403 rejection cooldown is active for this addon. */
+    val isTemporarilyDisabled: Boolean get() = client.isAccessDenied
 
     /**
      * Rows this addon has recently handed over, by their own track id.
@@ -85,8 +89,10 @@ class AddonSource(
      * which the request was about to read for its settings anyway.
      */
     private suspend fun admitted(what: String): Boolean {
+        if (client.isAccessDenied) return false
         if (shutOut(what)) return false
         client.manifest().getOrNull()?.let(::recordPolicy)
+        if (client.isAccessDenied) return false
         return !shutOut(what)
     }
 
@@ -123,6 +129,9 @@ class AddonSource(
                 )
             },
             onFailure = { failure ->
+                if (failure is AddonAccessDenied) {
+                    return@fold SourceHealth.Rejected(failure.message ?: "Access denied")
+                }
                 // No readable manifest is not the same as no addon. The
                 // endpoints are what this app uses; the manifest only describes
                 // them, and an addon that never published one is healthy the
@@ -193,7 +202,9 @@ class AddonSource(
             if (!admitted("a search")) return@withContext emptyList()
             val tier = request?.tier ?: AddonClient.TIER_LOSSLESS
             val tracks = client.search(query, tier).getOrElse { failure ->
-                TrackLog.w(TAG, "${config.displayName}: search failed — ${failure.message}")
+                if (failure !is AddonAccessDenied) {
+                    TrackLog.w(TAG, "${config.displayName}: search failed — ${failure.message}")
+                }
                 return@withContext emptyList()
             }
             tracks.asSequence()
@@ -241,7 +252,7 @@ class AddonSource(
                 // fault worth a line, and both end the same way: whatever the
                 // search row had, else null so [SourceResolver] moves on.
                 val failure = result.exceptionOrNull()
-                if (failure !is AddonNotFound) {
+                if (failure !is AddonNotFound && failure !is AddonAccessDenied) {
                     TrackLog.w(TAG, "${config.displayName}: stream failed for $trackId — ${failure?.message}")
                 }
                 return@withContext fromRow(trackId, tier)

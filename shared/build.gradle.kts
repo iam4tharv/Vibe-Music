@@ -6,16 +6,28 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val enableJvmTarget = gradle.startParameter.taskNames.isEmpty() ||
+    gradle.startParameter.taskNames.any {
+        it.contains("jvm", ignoreCase = true) ||
+            it.contains("test", ignoreCase = true) ||
+            it.contains("check", ignoreCase = true) ||
+            it.contains("desktop", ignoreCase = true)
+    }
+
 kotlin {
     androidTarget {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
+            freeCompilerArgs.add("-Xbackend-threads=0")
         }
     }
 
-    jvm {
-        compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_17)
+    if (enableJvmTarget) {
+        jvm {
+            compilerOptions {
+                jvmTarget.set(JvmTarget.JVM_17)
+                freeCompilerArgs.add("-Xbackend-threads=0")
+            }
         }
     }
 
@@ -28,7 +40,11 @@ kotlin {
             dependsOn(commonMain.get())
             dependencies {
                 // Compile-only: the two applications supply the runtime artifact themselves.
-                compileOnly("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+                // On Android-only builds, reuse onnxruntime-android already resolved by :app
+                // instead of downloading the 93 MB desktop onnxruntime jar.
+                if (enableJvmTarget) {
+                    compileOnly("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+                }
                 // The network stack the lyrics providers and the YouTube Music
                 // client run on, at the phone's versions — both applications
                 // now call the same code, so they resolve the same libraries.
@@ -48,7 +64,17 @@ kotlin {
             }
         }
         androidMain.get().dependsOn(jvmSharedMain)
-        jvmMain.get().dependsOn(jvmSharedMain)
+        androidMain.dependencies {
+            if (!enableJvmTarget) {
+                compileOnly("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+            }
+        }
+        if (enableJvmTarget) {
+            jvmMain.get().dependsOn(jvmSharedMain)
+            jvmTest.dependencies {
+                implementation("com.squareup.okhttp3:mockwebserver:5.3.2")
+            }
+        }
 
         commonMain.dependencies {
             // Models in this module intentionally have no Android or Compose dependency.
@@ -57,13 +83,24 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
-        jvmTest.dependencies {
-            implementation("com.squareup.okhttp3:mockwebserver:5.3.2")
-        }
     }
 }
 
 android {
     namespace = "com.music.vibe.shared"
     compileSdk = 36
+    buildFeatures {
+        resValues = false
+        shaders = false
+        buildConfig = false
+        aidl = false
+        renderScript = false
+    }
+}
+
+tasks.matching {
+    it.name.contains("kmpPartiallyResolvedDependenciesChecker") ||
+        it.name.contains("AarMetadata")
+}.configureEach {
+    enabled = false
 }

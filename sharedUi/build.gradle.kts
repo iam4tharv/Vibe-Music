@@ -37,16 +37,28 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val enableJvmTarget = gradle.startParameter.taskNames.isEmpty() ||
+    gradle.startParameter.taskNames.any {
+        it.contains("jvm", ignoreCase = true) ||
+            it.contains("test", ignoreCase = true) ||
+            it.contains("check", ignoreCase = true) ||
+            it.contains("desktop", ignoreCase = true)
+    }
+
 kotlin {
     androidTarget {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
+            freeCompilerArgs.add("-Xbackend-threads=0")
         }
     }
 
-    jvm {
-        compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_17)
+    if (enableJvmTarget) {
+        jvm {
+            compilerOptions {
+                jvmTarget.set(JvmTarget.JVM_17)
+                freeCompilerArgs.add("-Xbackend-threads=0")
+            }
         }
     }
 
@@ -63,7 +75,9 @@ kotlin {
             dependsOn(commonMain.get())
         }
         androidMain.get().dependsOn(jvmSharedMain)
-        jvmMain.get().dependsOn(jvmSharedMain)
+        if (enableJvmTarget) {
+            jvmMain.get().dependsOn(jvmSharedMain)
+        }
 
         commonMain.dependencies {
             api(project(":shared"))
@@ -72,7 +86,7 @@ kotlin {
             api("org.jetbrains.compose.animation:animation:$cmp")
             api("org.jetbrains.compose.ui:ui:$cmp")
             api("org.jetbrains.compose.material3:material3:1.7.3")
-            api("org.jetbrains.compose.material:material-icons-extended:1.7.3")
+            api("org.jetbrains.compose.material:material-icons-core:1.7.3")
             api("org.jetbrains.compose.components:components-resources:$cmp")
             api("org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
             api("io.coil-kt.coil3:coil-compose:3.0.4")
@@ -81,16 +95,18 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
         }
-        // Compiled against what the desktop actually resolves, not the phone's
-        // pin — see the CMP_DESKTOP comment at the top of this file. Skia's
-        // Matrix33 changed shape between skiko 0.9 and 0.15, and bytecode built
-        // against 0.9 NoSuchMethodError'd the desktop's 0.15 at draw time.
-        jvmMain.dependencies {
-            api("org.jetbrains.compose.ui:ui-desktop:$CMP_DESKTOP")
-        }
-        jvmTest.dependencies {
-            implementation(kotlin("test"))
-            implementation("junit:junit:4.13.2")
+        if (enableJvmTarget) {
+            // Compiled against what the desktop actually resolves, not the phone's
+            // pin — see the CMP_DESKTOP comment at the top of this file. Skia's
+            // Matrix33 changed shape between skiko 0.9 and 0.15, and bytecode built
+            // against 0.9 NoSuchMethodError'd the desktop's 0.15 at draw time.
+            jvmMain.dependencies {
+                api("org.jetbrains.compose.ui:ui-desktop:$CMP_DESKTOP")
+            }
+            jvmTest.dependencies {
+                implementation(kotlin("test"))
+                implementation("junit:junit:4.13.2")
+            }
         }
         androidMain.dependencies {
             // The phone's own versions, so nothing here moves them.
@@ -108,6 +124,31 @@ android {
     defaultConfig {
         minSdk = 26
     }
+    buildFeatures {
+        resValues = false
+        shaders = false
+        buildConfig = false
+        aidl = false
+        renderScript = false
+    }
+}
+
+composeCompiler {
+    includeSourceInformation.set(false)
+    includeTraceMarkers.set(false)
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose_compiler_config.conf"))
+    if (project.findProperty("composeCompilerReports") == "true") {
+        val reportsDir = layout.buildDirectory.dir("compose_compiler")
+        reportsDestination.set(reportsDir)
+        metricsDestination.set(reportsDir)
+    }
+}
+
+tasks.matching {
+    it.name.contains("kmpPartiallyResolvedDependenciesChecker") ||
+        it.name.contains("AarMetadata")
+}.configureEach {
+    enabled = false
 }
 
 compose.resources {

@@ -1,15 +1,24 @@
-# R8 is on for release for speed, not size — see the note on isMinifyEnabled in
-# build.gradle.kts. These rules keep it away from everything that finds classes
-# by name at runtime, where a missing class shows up as a crash on a device
-# rather than as a build error.
+# Full R8 minification, optimization, and resource shrinking rules for Vibe Music release builds.
+# Keeps stack traces clean with SourceFile/LineNumberTable while enabling full shrinking & obfuscation.
 
-# Nothing is renamed. Stack traces stay readable, and every lookup by name —
-# enum names in preferences, Media3 custom commands, library reflection — keeps
-# working without a rule of its own.
--dontobfuscate
 -keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,Exceptions,*Annotation*
 
-# ---- Script engines and extractors ------------------------------------------
+# ---- Strip verbose/debug Android Log calls in release builds ------------------
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
+
+# ---- Enums & persisted preference / bundle names ------------------------------
+# Settings, QueueTier, PlaybackSourceType, AudioQuality, ThemeMode, etc. serialize by .name / valueOf().
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep enum com.music.vibe.** { *; }
+-keep enum com.my.kizzy.** { *; }
+
+# ---- Script engines and extractors --------------------------------------------
 # Rhino compiles and runs YouTube's player JavaScript and binds Java classes into
 # it reflectively; NewPipe and InnerTubeX drive it and parse with nanojson/jsoup.
 -keep class org.mozilla.javascript.** { *; }
@@ -20,7 +29,7 @@
 -keep class com.metrolist.** { *; }
 -keep class com.dokar.quickjs.** { *; }
 
-# ---- Native and crypto --------------------------------------------------------
+# ---- Native, JNI, Media3 FFmpeg, and crypto -----------------------------------
 # ONNX Runtime and QuickJS are called from JNI, which R8 cannot see. SMBJ picks
 # its BouncyCastle providers and event bus handlers reflectively.
 -keep class ai.onnxruntime.** { *; }
@@ -33,31 +42,49 @@
 -keep,includedescriptorclasses class androidx.media3.decoder.ffmpeg.FfmpegAudioDecoder {
     private java.nio.ByteBuffer growOutputBuffer(androidx.media3.decoder.SimpleDecoderOutputBuffer, int);
 }
+-keep class com.music.vibe.playback.audio.RustDspBridge { *; }
 
-# ---- Serialization --------------------------------------------------------------
-# protobuf-lite reads its generated messages' fields reflectively.
+# ---- Serialization (kotlinx.serialization, Protobuf, Ktor) --------------------
 -keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
-# Ktor resolves serializers and engine pieces by type at runtime.
 -keep class io.ktor.** { *; }
-# Our own @Serializable models, whole: kotlinx.serialization's bundled rules
-# cover the generated serializers, and keeping the classes too costs little.
 -keep @kotlinx.serialization.Serializable class com.music.vibe.** { *; }
 -keep @kotlinx.serialization.Serializable class com.my.kizzy.** { *; }
+-keepclassmembers class * {
+    @kotlinx.serialization.SerialName <fields>;
+}
+-keep,includedescriptorclasses class com.music.vibe.**$$serializer { *; }
+-keep,includedescriptorclasses class com.my.kizzy.**$$serializer { *; }
 
-# ---- WebView bridges ------------------------------------------------------------
+# ---- Media3, Cast, Coil 3, Haze & Auth/Firebase -------------------------------
+-keep class androidx.media3.exoplayer.** { *; }
+-keep class androidx.media3.session.** { *; }
+-keep class androidx.media3.datasource.** { *; }
+-keep class com.google.android.gms.cast.** { *; }
+-keep class androidx.mediarouter.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class com.google.firebase.** { *; }
+-keep class coil3.util.ServiceLoaderComponentRegistry { *; }
+-keep class dev.chrisbanes.haze.** { *; }
+
+# ---- WebView bridges ----------------------------------------------------------
 # PoToken minting and the Spotify token page call back into these from JavaScript.
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# ---- JVM-only APIs ------------------------------------------------------------
+# ---- JVM-only / optional platform APIs ----------------------------------------
 # Referenced by desktop-only paths in Rhino (JSR-223, java.beans, dynalink),
-# mbassy's EL filters, SMBJ's Kerberos and Ktor's IntelliJ debugger probe. None
-# of them exist on Android and none of those paths run here — the debug build,
-# which R8 never touches, has always lived without them.
+# mbassy's EL filters, SMBJ's Kerberos, Ktor's IntelliJ debugger probe, Coil 3 KMP typealias, and OkHttp/Conscrypt.
+-dontwarn coil3.PlatformContext
 -dontwarn java.beans.**
 -dontwarn java.lang.management.**
 -dontwarn javax.el.**
 -dontwarn javax.script.**
 -dontwarn jdk.dynalink.**
 -dontwarn org.ietf.jgss.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.bouncycastle.**
+-dontwarn sun.misc.Unsafe
+-dontwarn kotlinx.coroutines.debug.**

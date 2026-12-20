@@ -96,7 +96,10 @@ class DefaultDirectAudioOutput(
             return false
         }
 
-        // Locate the AudioStreaming interface with the widest OUT endpoint
+        // Only claim the interface when the device exposes a bulk OUT streaming endpoint that
+        // Android's UsbDeviceConnection.bulkTransfer() can actually feed. Standard UAC isochronous
+        // DACs require kernel snd-usb-audio URB scheduling (used by Android 14+ Bit-Perfect Mixer
+        // and Direct AudioTrack), so detaching the kernel driver for an isoc endpoint breaks audio.
         var bestIface: UsbInterface? = null
         var bestEndpoint: UsbEndpoint? = null
         for (i in 0 until device.interfaceCount) {
@@ -104,7 +107,8 @@ class DefaultDirectAudioOutput(
             if (iface.interfaceClass == UsbConstants.USB_CLASS_AUDIO && iface.interfaceSubclass == 2) {
                 for (e in 0 until iface.endpointCount) {
                     val ep = iface.getEndpoint(e)
-                    if (ep.direction == UsbConstants.USB_DIR_OUT &&
+                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                        ep.direction == UsbConstants.USB_DIR_OUT &&
                         (bestEndpoint == null || ep.maxPacketSize > bestEndpoint.maxPacketSize)
                     ) {
                         bestEndpoint = ep

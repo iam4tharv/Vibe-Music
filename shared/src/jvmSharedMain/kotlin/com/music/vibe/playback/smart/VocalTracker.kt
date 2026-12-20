@@ -34,23 +34,25 @@ import kotlin.math.floor
 /** The linear-frequency STFT front end open-unmix was trained on. */
 object VocalSpectrogram {
     val available: Boolean get() = MelSpectrogram.available
-    val bins: Int by lazy { if (available) nativeBins() else 2049 }
-    val sampleRate: Double by lazy { if (available) nativeSampleRate() else 44_100.0 }
-    val hop: Int by lazy { if (available) nativeHop() else 1024 }
-    val fftSize: Int by lazy { if (available) nativeFftSize() else 4096 }
+    val bins: Int by lazy { if (NativeAnalysisLibrary.available) nativeBins() else AnalysisFallback.VOCAL_BINS }
+    val sampleRate: Double by lazy { if (NativeAnalysisLibrary.available) nativeSampleRate() else AnalysisFallback.VOCAL_SAMPLE_RATE }
+    val hop: Int by lazy { if (NativeAnalysisLibrary.available) nativeHop() else AnalysisFallback.VOCAL_HOP }
+    val fftSize: Int by lazy { if (NativeAnalysisLibrary.available) nativeFftSize() else AnalysisFallback.VOCAL_N_FFT }
     val frameRate: Double get() = sampleRate / hop
 
     /**
      * Computes the magnitude STFT for planar stereo at [sampleRate].
-     *
-     * Returns null when the library is missing, the rate is wrong, or the input is shorter than one
-     * padded frame, all of which mean "no mask available" rather than an error.
+     * Prefers Rust SIMD (`AnalysisNativeHooks`), then legacy C++, then [AnalysisFallback].
      */
     fun compute(left: FloatArray, right: FloatArray, rate: Double = sampleRate): Spectrogram? {
-        if (!available || left.isEmpty() || left.size != right.size) return null
-        val values = nativeCompute(left, right, rate)
-        if (values.isEmpty()) return null
-        return Spectrogram(values, frames = values.size / (CHANNELS * bins), bins = bins)
+        if (left.isEmpty() || left.size != right.size) return null
+        val values = AnalysisNativeHooks.computeVocalStft?.invoke(left, right, rate)
+            ?: (if (NativeAnalysisLibrary.available) runCatching { nativeCompute(left, right, rate) }.getOrNull()?.takeIf { it.isNotEmpty() } else null)
+            ?: AnalysisFallback.computeVocalStft(left, right, rate)
+            ?: return null
+        val stride = CHANNELS * bins
+        if (values.isEmpty() || values.size % stride != 0) return null
+        return Spectrogram(values, frames = values.size / stride, bins = bins)
     }
 
     /**

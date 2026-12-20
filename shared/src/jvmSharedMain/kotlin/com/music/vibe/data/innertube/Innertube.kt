@@ -14,17 +14,29 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.readAvailable
+import com.music.vibe.data.MonotonicClock
 import com.music.vibe.data.model.LikeStatus
 import com.music.vibe.data.model.PlaylistMove
 import com.music.vibe.data.model.PlaylistPrivacy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
@@ -84,6 +96,7 @@ object Innertube {
     private const val MUSIC_BASE = "https://music.youtube.com/youtubei/v1"
     private const val MUSIC_ORIGIN = "https://music.youtube.com"
     private const val YOUTUBE_ORIGIN = "https://www.youtube.com"
+    private const val YOUTUBE_BASE = "https://www.youtube.com/youtubei/v1"
 
     /**
      * Fallback WEB_REMIX version, used until [SessionScope] reads the live one
@@ -91,8 +104,14 @@ object Innertube {
      * version moves every few days, and the one that matters is the one
      * [webRemixVersion] reports.
      */
-    private const val WEB_REMIX_VERSION = "1.20250101.01.00"
+    private const val WEB_REMIX_VERSION = "1.20260401.01.00"
     private const val WEB_REMIX_CLIENT_ID = "67"
+    private const val WEB_DESKTOP_VERSION = "2.20260708.00.00"
+    private const val WEB_DESKTOP_CLIENT_ID = "1"
+    private const val ANDROID_MUSIC_VERSION = "7.29.52"
+    private const val ANDROID_MUSIC_CLIENT_ID = "21"
+    private const val ANDROID_MUSIC_USER_AGENT =
+        "com.google.android.apps.youtube.music/$ANDROID_MUSIC_VERSION (Linux; U; Android 14) gzip"
 
     private const val TAG = "VibeMusic"
 
@@ -111,6 +130,7 @@ object Innertube {
                 // A `dataSyncId` from one login sent under another's cookie is
                 // answered with 401 on every request, so it goes with it.
                 channelOverride = null
+                clearBrowseCache()
             }
             field = value
         }
@@ -266,6 +286,7 @@ object Innertube {
         } else {
             ChannelSelection(pageId, dataSyncId, authUser)
         }
+        clearBrowseCache()
         Log.d(
             TAG,
             "acting as channel pageId=${pageId ?: "none"} authUser=${authUser ?: "as-is"} " +
@@ -522,10 +543,209 @@ object Innertube {
 
     // ---- Public API ---------------------------------------------------------
 
-    suspend fun browse(browseId: String, params: String? = null): JsonObject =
-        postMusic("browse") {
-            put("browseId", browseId)
-            params?.let { put("params", it) }
+    private data class BrowseCacheEntry(
+        val payload: JsonObject,
+        val storedAtMs: Long,
+    )
+
+    private const val BROWSE_CACHE_TTL_MS = 3 * 60 * 1000L
+    private const val MAX_BROWSE_CACHE_ENTRIES = 8
+    private val browseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val browseCache = ConcurrentHashMap<String, BrowseCacheEntry>()
+    private val inFlightBrowse = ConcurrentHashMap<String, Deferred<JsonObject>>()
+
+    /** Drops cached read-only browse responses (called on pull-to-refresh or account switch). */
+    fun clearBrowseCache() {
+        browseCache.clear()
+    }
+
+    private fun isCacheableBrowse(browseId: String): Boolean =
+        browseId == "FEmusic_home" ||
+            browseId == "FEmusic_explore" ||
+            browseId == "FEmusic_charts" ||
+            browseId == "FEmusic_moods_and_genres" ||
+            browseId.startsWith("FEmusic_new_releases") ||
+            browseId.startsWith("MPREb_") ||
+            browseId.startsWith("UC") ||
+            browseId.startsWith("OLAK")
+
+    private fun browseCacheKey(browseId: String, params: String?): String {
+        val authTag = cookie?.hashCode()?.toString() ?: "guest"
+        val channelTag = channelOverride?.let { "${it.pageId.orEmpty()}:${it.dataSyncId.orEmpty()}" }.orEmpty()
+        return "$browseId|${params.orEmpty()}|$currentLanguage|$currentRegion|$authTag|$channelTag"
+    }
+
+    suspend fun browse(browseId: String, params: String? = null): JsonObject {
+        val key = browseCacheKey(browseId, params)
+        val cacheable = isCacheableBrowse(browseId)
+        if (cacheable) {
+            browseCache[key]?.let { entry ->
+                if (MonotonicClock.nowMs() - entry.storedAtMs < BROWSE_CACHE_TTL_MS) {
+                    return entry.payload
+                }
+                browseCache.remove(key, entry)
+            }
+        }
+        inFlightBrowse[key]?.let { return it.await() }
+        val deferred = browseScope.async(start = CoroutineStart.LAZY) {
+            postMusic("browse") {
+                put("browseId", browseId)
+                params?.let { put("params", it) }
+            }.also { response ->
+                if (cacheable) {
+                    if (browseCache.size >= MAX_BROWSE_CACHE_ENTRIES) {
+                        val cutoff = MonotonicClock.nowMs() - BROWSE_CACHE_TTL_MS
+                        browseCache.entries.removeAll { it.value.storedAtMs < cutoff }
+                        if (browseCache.size >= MAX_BROWSE_CACHE_ENTRIES) {
+                            browseCache.entries.minByOrNull { it.value.storedAtMs }?.key?.let(browseCache::remove)
+                        }
+                    }
+                    browseCache[key] = BrowseCacheEntry(response, MonotonicClock.nowMs())
+                }
+            }
+        }
+        val running = inFlightBrowse.putIfAbsent(key, deferred)
+        if (running != null) {
+            deferred.cancel()
+            return running.await()
+        }
+        deferred.invokeOnCompletion { inFlightBrowse.remove(key, deferred) }
+        deferred.start()
+        return deferred.await()
+    }
+
+    /**
+     * Streams a `browse` response and returns only the first `musicThumbnailRenderer`
+     * URL without building a full `JsonObject` AST via `JsonTreeReader`.
+     *
+     * Used for mood/genre category card thumbnails where downloading and
+     * deserializing full browse pages into `JsonElement` trees caused multi-MB
+     * allocations and GC/OOM spikes.
+     */
+    suspend fun browseFirstThumbnailUrl(browseId: String, params: String? = null): String? {
+        val key = browseCacheKey(browseId, params)
+        browseCache[key]?.let { entry ->
+            if (MonotonicClock.nowMs() - entry.storedAtMs < BROWSE_CACHE_TTL_MS) {
+                return firstThumbnailUrlFromJson(entry.payload)
+            }
+            browseCache.remove(key, entry)
+        }
+        if (cookie != null) ensureSessionScope()
+        val session = scope
+        val clientVersion = webRemixVersion
+        return withRetry {
+            client.preparePost("$MUSIC_BASE/browse") {
+                configureMusicPost(
+                    query = emptyMap(),
+                    session = session,
+                    clientVersion = clientVersion,
+                ) {
+                    put("browseId", browseId)
+                    params?.let { put("params", it) }
+                }
+            }.execute { response ->
+                if (!response.status.isSuccess()) {
+                    throw IOException("HTTP ${response.status.value}")
+                }
+                val channel = response.bodyAsChannel()
+                val buffer = ByteArray(THUMBNAIL_STREAM_CHUNK_BYTES)
+                var tail = ""
+                var seenRenderer = false
+                var scannedBytes = 0
+                while (scannedBytes < MAX_THUMBNAIL_SCAN_BYTES) {
+                    val read = channel.readAvailable(buffer, 0, buffer.size)
+                    if (read <= 0) break
+                    scannedBytes += read
+                    val chunk = String(buffer, 0, read, Charsets.ISO_8859_1)
+                    val window = if (tail.isEmpty()) chunk else tail + chunk
+                    var searchFrom = 0
+                    if (!seenRenderer) {
+                        val markerIndex = window.indexOf(THUMBNAIL_RENDERER_MARKER)
+                        if (markerIndex >= 0) {
+                            seenRenderer = true
+                            searchFrom = markerIndex + THUMBNAIL_RENDERER_MARKER.length
+                        }
+                    }
+                    if (seenRenderer) {
+                        val match = THUMBNAIL_URL_PATTERN.find(window, searchFrom)
+                        if (match != null) {
+                            val rawUrl = match.groupValues[1]
+                            return@execute unescapeJsonUrl(rawUrl)
+                        }
+                    }
+                    tail = if (window.length > THUMBNAIL_STREAM_OVERLAP_CHARS) {
+                        window.substring(window.length - THUMBNAIL_STREAM_OVERLAP_CHARS)
+                    } else {
+                        window
+                    }
+                }
+                null
+            }
+        }
+    }
+
+    private fun firstThumbnailUrlFromJson(element: JsonElement): String? = when (element) {
+        is JsonObject -> {
+            val renderer = element["musicThumbnailRenderer"] as? JsonObject
+            val thumb = (renderer?.get("thumbnail") as? JsonObject)
+                ?.get("thumbnails") as? JsonArray
+            val found = thumb?.firstNotNullOfOrNull { item ->
+                (item as? JsonObject)?.get("url")?.jsonPrimitive?.contentOrNull
+            }
+            found ?: element.values.firstNotNullOfOrNull(::firstThumbnailUrlFromJson)
+        }
+        is JsonArray -> element.firstNotNullOfOrNull(::firstThumbnailUrlFromJson)
+        else -> null
+    }
+
+    private fun unescapeJsonUrl(raw: String): String =
+        raw.replace("\\/", "/").replace("\\u0026", "&")
+
+    private const val THUMBNAIL_RENDERER_MARKER = "\"musicThumbnailRenderer\""
+    private const val THUMBNAIL_STREAM_CHUNK_BYTES = 8 * 1024
+    private const val THUMBNAIL_STREAM_OVERLAP_CHARS = 512
+    private const val MAX_THUMBNAIL_SCAN_BYTES = 512 * 1024
+    private val THUMBNAIL_URL_PATTERN = Regex("\"url\"\\s*:\\s*\"(https?:[^\"]+)\"")
+
+    /**
+     * Browse via YouTube Music's `ANDROID_MUSIC` Innertube client. Used as a
+     * lightweight fallback for artist pages when `WEB_REMIX` omits header
+     * stats such as `monthlyListenerCount` (monthly audience / views).
+     */
+    suspend fun browseAndroidMusic(browseId: String, params: String? = null): JsonObject =
+        withRetry {
+            client.post("$MUSIC_BASE/browse") {
+                contentType(ContentType.Application.Json)
+                parameter("prettyPrint", "false")
+                parameter("hl", currentLanguage)
+                header("User-Agent", ANDROID_MUSIC_USER_AGENT)
+                header("Accept-Language", acceptLanguageHeader)
+                header("X-YouTube-Client-Name", ANDROID_MUSIC_CLIENT_ID)
+                header("X-YouTube-Client-Version", ANDROID_MUSIC_VERSION)
+                visitorData?.let { header("X-Goog-Visitor-Id", it) }
+                setBody(
+                    buildJsonObject {
+                        putJsonObject("context") {
+                            putJsonObject("client") {
+                                put("clientName", "ANDROID_MUSIC")
+                                put("clientVersion", ANDROID_MUSIC_VERSION)
+                                put("osName", "Android")
+                                put("osVersion", "14")
+                                put("androidSdkVersion", 34)
+                                put("hl", currentLanguage)
+                                put("gl", currentRegion)
+                                visitorData?.let { put("visitorData", it) }
+                            }
+                            putJsonObject("user") {
+                                put("lockedSafetyMode", false)
+                            }
+                            putJsonObject("request") { put("useSsl", true) }
+                        }
+                        put("browseId", browseId)
+                        params?.let { put("params", it) }
+                    },
+                )
+            }.body<JsonObject>()
         }
 
     /**
@@ -1094,6 +1314,61 @@ object Innertube {
 
     // ---- Request plumbing ---------------------------------------------------
 
+    private fun HttpRequestBuilder.configureMusicPost(
+        query: Map<String, String>,
+        session: SessionScope?,
+        clientVersion: String,
+        bodyExtras: JsonObjectBuilder.() -> Unit,
+    ) {
+        contentType(ContentType.Application.Json)
+        parameter("prettyPrint", "false")
+        parameter("hl", currentLanguage)
+        header("Accept-Language", acceptLanguageHeader)
+        query.forEach { (key, value) -> parameter(key, value) }
+        header("X-Origin", MUSIC_ORIGIN)
+        header("Origin", MUSIC_ORIGIN)
+        header("Referer", "$MUSIC_ORIGIN/")
+        // Stats pings are only honoured for a session Google recognises
+        // as a real client, so identify as one here too — the visitor
+        // id is minted on the first call and reused for the session.
+        header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+        header("X-YouTube-Client-Version", clientVersion)
+        visitorData?.let { header("X-Goog-Visitor-Id", it) }
+        cookie?.let { c ->
+            header("Cookie", c)
+            // Which account in the jar, and which brand channel of it.
+            // Both were fixed at "the first one" before — see
+            // [SessionScope].
+            header("X-Goog-AuthUser", authUserFor(session))
+            pageIdFor(session)?.let { header("X-Goog-PageId", it) }
+            sapisidFrom(c)?.let { header("Authorization", sapisidHash(it)) }
+        }
+        setBody(
+            buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", clientVersion)
+                        put("hl", currentLanguage)
+                        put("gl", currentRegion)
+                        visitorData?.let { put("visitorData", it) }
+                    }
+                    putJsonObject("user") {
+                        put("lockedSafetyMode", false)
+                        // Only ever a value read back from a shell that
+                        // said it was signed in: Google answers an
+                        // `onBehalfOfUser` it cannot tie to the cookie
+                        // with 401, so a guess here would take the
+                        // whole app down rather than just history.
+                        dataSyncIdFor(session)?.let { put("onBehalfOfUser", it) }
+                    }
+                    putJsonObject("request") { put("useSsl", true) }
+                }
+                bodyExtras()
+            },
+        )
+    }
+
     private suspend fun postMusic(
         endpoint: String,
         query: Map<String, String> = emptyMap(),
@@ -1108,52 +1383,11 @@ object Innertube {
         val clientVersion = webRemixVersion
         val response = withRetry {
             client.post("$MUSIC_BASE/$endpoint") {
-                contentType(ContentType.Application.Json)
-                parameter("prettyPrint", "false")
-                parameter("hl", currentLanguage)
-                header("Accept-Language", acceptLanguageHeader)
-                query.forEach { (key, value) -> parameter(key, value) }
-                header("X-Origin", MUSIC_ORIGIN)
-                header("Origin", MUSIC_ORIGIN)
-                header("Referer", "$MUSIC_ORIGIN/")
-                // Stats pings are only honoured for a session Google recognises
-                // as a real client, so identify as one here too — the visitor
-                // id is minted on the first call and reused for the session.
-                header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
-                header("X-YouTube-Client-Version", clientVersion)
-                visitorData?.let { header("X-Goog-Visitor-Id", it) }
-                cookie?.let { c ->
-                    header("Cookie", c)
-                    // Which account in the jar, and which brand channel of it.
-                    // Both were fixed at "the first one" before — see
-                    // [SessionScope].
-                    header("X-Goog-AuthUser", authUserFor(session))
-                    pageIdFor(session)?.let { header("X-Goog-PageId", it) }
-                    sapisidFrom(c)?.let { header("Authorization", sapisidHash(it)) }
-                }
-                setBody(
-                    buildJsonObject {
-                        putJsonObject("context") {
-                            putJsonObject("client") {
-                                put("clientName", "WEB_REMIX")
-                                put("clientVersion", clientVersion)
-                                put("hl", currentLanguage)
-                                put("gl", currentRegion)
-                                visitorData?.let { put("visitorData", it) }
-                            }
-                            putJsonObject("user") {
-                                put("lockedSafetyMode", false)
-                                // Only ever a value read back from a shell that
-                                // said it was signed in: Google answers an
-                                // `onBehalfOfUser` it cannot tie to the cookie
-                                // with 401, so a guess here would take the
-                                // whole app down rather than just history.
-                                dataSyncIdFor(session)?.let { put("onBehalfOfUser", it) }
-                            }
-                            putJsonObject("request") { put("useSsl", true) }
-                        }
-                        bodyExtras()
-                    },
+                configureMusicPost(
+                    query = query,
+                    session = session,
+                    clientVersion = clientVersion,
+                    bodyExtras = bodyExtras,
                 )
             }.body<JsonObject>()
         }
@@ -1211,6 +1445,50 @@ object Innertube {
                 )
             }.body<JsonObject>()
         }
+    }
+
+    /**
+     * Fetches YouTube's desktop `next` response for [videoId] and extracts its
+     * `MARKER_TYPE_HEATMAP` ("Most replayed") engagement curve, if present.
+     *
+     * Network and HTTP errors propagate to the caller so transient failures are
+     * never misclassified as "this video has no heatmap".
+     */
+    suspend fun heatmap(videoId: String): com.music.vibe.data.bestpart.Heatmap? {
+        val response = client.post("$YOUTUBE_BASE/next") {
+            contentType(ContentType.Application.Json)
+            parameter("prettyPrint", "false")
+            header("User-Agent", WEB_USER_AGENT)
+            header("X-Origin", YOUTUBE_ORIGIN)
+            header("Origin", YOUTUBE_ORIGIN)
+            header("Referer", "$YOUTUBE_ORIGIN/watch?v=$videoId")
+            header("X-YouTube-Client-Name", WEB_DESKTOP_CLIENT_ID)
+            header("X-YouTube-Client-Version", WEB_DESKTOP_VERSION)
+            header("Accept-Language", acceptLanguageHeader)
+            visitorData?.let { header("X-Goog-Visitor-Id", it) }
+            setBody(
+                buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", "WEB")
+                            put("clientVersion", WEB_DESKTOP_VERSION)
+                            put("platform", "DESKTOP")
+                            put("hl", currentLanguage)
+                            put("gl", currentRegion)
+                            visitorData?.let { put("visitorData", it) }
+                        }
+                        putJsonObject("user") {
+                            put("lockedSafetyMode", false)
+                        }
+                        putJsonObject("request") {
+                            put("useSsl", true)
+                        }
+                    }
+                    put("videoId", videoId)
+                },
+            )
+        }.body<JsonObject>()
+        return com.music.vibe.data.bestpart.BestPart.parse(response)
     }
 
     /** First string value under [key] anywhere in [element], depth-first. */

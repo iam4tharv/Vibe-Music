@@ -635,12 +635,17 @@ class CrossfadeController(
             if (phase == Phase.FADING && !handedOff && into != null) {
                 // The blend is running and the incoming track is already
                 // playing under it: this is just the handoff, a little late.
+                into.playWhenReady = true
                 handOff(held, into)
                 return
             }
             // No blend to hand to. Let the queue move on as it would have.
             releaseHold()
             if (phase == Phase.ARMING) bail()
+            if (held.hasNextMediaItem() && held.duration > 0L && held.currentPosition >= held.duration - 250L) {
+                held.seekToNextMediaItem()
+                held.prepare()
+            }
             held.play()
         }
     }
@@ -727,7 +732,15 @@ class CrossfadeController(
             if (handedOff) {
                 outgoing?.playWhenReady = incoming?.playWhenReady ?: true
             } else {
-                outgoing?.playWhenReady?.let { incoming?.playWhenReady = it }
+                val out = outgoing
+                val pausedByEndHold = out != null &&
+                    !out.playWhenReady &&
+                    out === heldAtEnd &&
+                    out.duration > 0L &&
+                    out.currentPosition >= out.duration - 500L
+                if (out != null && !pausedByEndHold) {
+                    incoming?.playWhenReady = out.playWhenReady
+                }
             }
         }
 

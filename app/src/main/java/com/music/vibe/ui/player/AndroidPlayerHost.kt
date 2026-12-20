@@ -56,12 +56,14 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val fullBleedArtwork get() = AppSettings.fullBleedArtwork
         override val hideSongStatus get() = AppSettings.hideSongStatus
         override val hideVolumeBar get() = AppSettings.hideVolumeBar
+        override val bestPartButton get() = AppSettings.bestPartButton
         override val lastPlayerScreen get() = AppSettings.lastPlayerScreen
         override val legacyMeshGradient get() = AppSettings.legacyMeshGradient
         override val lyricsBlur get() = AppSettings.lyricsBlur
         override val lyricsOffsetMs get() = AppSettings.lyricsOffsetMs
         override val lyricsSourceOrder get() = AppSettings.lyricsSourceOrder
         override val meteredConnection get() = AppSettings.meteredConnection
+        override val preferMusicOnly get() = AppSettings.preferMusicOnly
         override val preferUsbDac get() = AppSettings.preferUsbDac
         override val prioritizeSpotifyCanvas get() = AppSettings.prioritizeSpotifyCanvas
         override val reduceAnimation get() = AppSettings.reduceAnimation
@@ -87,6 +89,13 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
 
     @Composable
     override fun CanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) = AndroidCanvasVideo(spec, modifier)
+
+    @Composable
+    override fun MusicVideo(spec: MusicVideoSpec, modifier: Modifier) = AndroidMusicVideoPlayer(spec, modifier)
+
+    @Composable
+    override fun MusicVideoFullscreenEffect(active: Boolean, landscape: Boolean) =
+        AndroidMusicVideoFullscreenEffect(active = active, landscape = landscape)
 
     @Composable
     override fun rememberRemoteArtworkUrl(song: Song?): String? =
@@ -183,6 +192,22 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         request: LyricsShareRequest,
         onDismiss: () -> Unit,
     ) = AndroidLyricsShareSheet(hazeState = hazeState, request = request, onDismiss = onDismiss)
+
+    override val bestPart get() = com.music.vibe.data.bestpart.BestParts.current
+
+    override fun bestPartMine(videoId: String): Long? =
+        com.music.vibe.data.bestpart.BestParts.mine(videoId)
+
+    override fun setBestPartMine(song: Song, ms: Long?, durationMs: Long, positionMs: Long) =
+        com.music.vibe.data.bestpart.BestParts.setMine(
+            song = song,
+            ms = ms,
+            durationMs = durationMs,
+            positionMs = positionMs,
+        )
+
+    override suspend fun automaticBestPartMs(song: Song, durationMs: Long): Long? =
+        com.music.vibe.data.bestpart.BestParts.automaticMs(song, durationMs = durationMs, fetch = false)
 }
 
 private fun AudioOutputStatus.Snapshot.toOutputFormat(): OutputFormatUi {

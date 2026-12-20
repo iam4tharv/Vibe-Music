@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">analiz edildi</string>
     <string name="analysis_in_progress">analiz ediliyor…</string>
     <string name="analysis_refining">analiz edildi, iyileştiriliyor…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">Yerel Müzik klasörünüzdeki şarkıları arar.</string>
     <string name="search_library_hint">Şarkılar, Sanatçılar ve Albümler</string>
     <string name="search_library_no_results">Yerel Müzik’te “%1$s” ile eşleşen bir şey yok.</string>
+    <string name="podcast_episodes_empty">Bu akışta bölüm yok.</string>
+    <string name="podcast_episodes_loading">Bölümler yükleniyor…</string>
+    <string name="podcasts">Podcast’ler</string>
+    <string name="podcasts_empty">Henüz podcast yok. YouTube Music’te bir programı takip ettiğinizde burada görünür.</string>
+    <string name="search_podcasts">Podcast ara</string>
+    <string name="your_best_part">Senin en iyi bölümün</string>
+    <string name="your_shows">Programların</string>
 </resources>

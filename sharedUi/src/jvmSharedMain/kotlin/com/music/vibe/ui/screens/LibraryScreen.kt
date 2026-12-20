@@ -115,6 +115,11 @@ fun LibraryScreen(
      */
     deviceItems: List<ShelfItem>,
     smartMixes: List<ShelfItem> = emptyList(),
+    /**
+     * Podcast shelves (Liked podcasts / Episodes for later) shown in the
+     * Library so podcasts live here too, not only on their tab.
+     */
+    podcastShelves: List<HomeShelf> = emptyList(),
     /** The big "Library" heading; the desktop's pages carry none. */
     showTitle: Boolean = true,
 ) {
@@ -180,6 +185,15 @@ fun LibraryScreen(
                         onShowAll = { onShowAll(emptyPlaylists) },
                     )
                 }
+                podcastShelves.forEach { shelf ->
+                    item(key = "podcast:${shelf.title}", contentType = "library_podcast_shelf") {
+                        Shelf(
+                            shelf = shelf,
+                            onItemClick = onShelfItemClick,
+                            onItemLongPress = onShelfItemLongPress,
+                        )
+                    }
+                }
                 item {
                     MessageState(
                         message = stringResource(Res.string.library_sign_in_description),
@@ -239,6 +253,15 @@ fun LibraryScreen(
                             }
                         }
                     }
+                }
+            }
+            podcastShelves.forEach { shelf ->
+                item(key = "podcast:${shelf.title}", contentType = "library_podcast_shelf") {
+                    Shelf(
+                        shelf = shelf,
+                        onItemClick = onShelfItemClick,
+                        onItemLongPress = onShelfItemLongPress,
+                    )
                 }
             }
         }

@@ -320,7 +320,16 @@ open class DiscordWebSocket(
     open fun Payload.handleDispatch() {
         when (this.t.toString()) {
             "READY" -> {
-                val ready = json.decodeFromJsonElement<Ready>(this.d!!)
+                val payloadData = this.d
+                if (payloadData == null) {
+                    dropSocket("malformed READY frame: missing d payload")
+                    return
+                }
+                val ready = runCatching { json.decodeFromJsonElement<Ready>(payloadData) }
+                    .getOrElse { err ->
+                        dropSocket("malformed READY frame: ${err.message}")
+                        return
+                    }
                 sessionId = ready.sessionId
                 resumeGatewayUrl = ready.resumeGatewayUrl + "/?v=9&encoding=json"
                 logger.info(
@@ -368,7 +377,21 @@ open class DiscordWebSocket(
     }
 
     private suspend fun Payload.handleHello() {
-        heartbeatInterval = json.decodeFromJsonElement<Heartbeat>(this.d!!).heartbeatInterval
+        val payloadData = this.d
+        if (payloadData == null) {
+            dropSocket("malformed HELLO frame: missing d payload")
+            return
+        }
+        val interval = runCatching { json.decodeFromJsonElement<Heartbeat>(payloadData).heartbeatInterval }
+            .getOrElse { err ->
+                dropSocket("malformed HELLO frame: ${err.message}")
+                return
+            }
+        if (interval <= 0L) {
+            dropSocket("malformed HELLO frame: non-positive heartbeatInterval=$interval")
+            return
+        }
+        heartbeatInterval = interval
         logger.info("Gateway: Setting heartbeatInterval=$heartbeatInterval")
         // Handshake first, then heartbeats — the order Discord's own client uses,
         // and not worth deviating from. A gateway that answers the handshake with
@@ -494,18 +517,21 @@ open class DiscordWebSocket(
         forgetSession()
         val socket = websocket
         websocket = null
-        // Closed rather than cancelled, and waited on: a presence-clear was very
-        // likely queued a moment ago by KizzyRPC.close(), and only a graceful
-        // close flushes the outgoing frames before the connection goes. Bounded
-        // so a socket that is already unreachable can't hold up a teardown.
-        runBlocking {
-            withTimeoutOrNull(CLOSE_TIMEOUT) {
-                runCatching { socket?.close(CloseReason(CloseReason.Codes.NORMAL, "Client closed")) }
+        // Flush the WebSocket close frame and tear down the client off-thread so
+        // callers invoking close() from the main thread never block on network I/O.
+        if (socket != null) {
+            closeScope.launch {
+                withTimeoutOrNull(CLOSE_TIMEOUT) {
+                    runCatching { socket.close(CloseReason(CloseReason.Codes.NORMAL, "Client closed")) }
+                }
+                socket.cancel()
+                supervisor.cancel()
+                runCatching { client.close() }
             }
+        } else {
+            supervisor.cancel()
+            runCatching { client.close() }
         }
-        socket?.cancel()
-        supervisor.cancel()
-        runCatching { client.close() }
         logger.info("Gateway: Connection to gateway closed")
     }
 
@@ -587,6 +613,7 @@ open class DiscordWebSocket(
         private val SESSION_WAIT_TIMEOUT = 20.seconds
 
         private val CLOSE_TIMEOUT = 2.seconds
+        private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }
 

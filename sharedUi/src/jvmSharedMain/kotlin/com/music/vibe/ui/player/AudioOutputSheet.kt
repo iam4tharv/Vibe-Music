@@ -85,6 +85,7 @@ internal fun AudioOutputSheet(
     onOpenPipeline: () -> Unit,
     onOpenCast: () -> Unit,
     modifier: Modifier = Modifier,
+    showAudioPipeline: Boolean = true,
 ) {
     val outputs = rememberAudioOutputs()
     val cast by PlayerPlatform.host.castState.collectAsStateWithLifecycle()
@@ -119,8 +120,10 @@ internal fun AudioOutputSheet(
         Spacer(Modifier.height(10.dp))
         VolumeRow(routeKey = outputs)
 
-        Spacer(Modifier.height(6.dp))
-        AudioPipelineRow(onClick = onOpenPipeline)
+        if (showAudioPipeline) {
+            Spacer(Modifier.height(6.dp))
+            AudioPipelineRow(onClick = onOpenPipeline)
+        }
     }
 }
 
@@ -170,7 +173,7 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
             Text(
                 text = stringResource(Res.string.audio_pipeline),
                 style = MaterialTheme.typography.bodyLarge,
-                color = Color.White.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.92f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -178,7 +181,7 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.55f),
+                color = Color.White.copy(alpha = 0.78f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -186,7 +189,7 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.35f),
+            tint = Color.White.copy(alpha = 0.55f),
             modifier = Modifier.size(20.dp),
         )
     }
@@ -237,7 +240,7 @@ private fun CastRow(cast: CastUi, onClick: () -> Unit) {
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = if (casting) FontWeight.SemiBold else FontWeight.Normal,
                 ),
-                color = Color.White.copy(alpha = if (casting) 1f else 0.85f),
+                color = Color.White.copy(alpha = if (casting) 1f else 0.92f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -251,7 +254,7 @@ private fun CastRow(cast: CastUi, onClick: () -> Unit) {
                     },
                 ),
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.55f),
+                color = Color.White.copy(alpha = 0.78f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -259,7 +262,7 @@ private fun CastRow(cast: CastUi, onClick: () -> Unit) {
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.35f),
+            tint = Color.White.copy(alpha = 0.55f),
             modifier = Modifier.size(20.dp),
         )
     }
@@ -314,7 +317,7 @@ private fun OutputRow(
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                 ),
-                color = Color.White.copy(alpha = if (active) 1f else 0.85f),
+                color = Color.White.copy(alpha = if (active) 1f else 0.92f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -323,7 +326,7 @@ private fun OutputRow(
                 Text(
                     text = stringResource(Res.string.audio_output_playing),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.55f),
+                    color = Color.White.copy(alpha = 0.78f),
                 )
             }
         }
@@ -384,7 +387,7 @@ private fun VolumeRow(routeKey: Any) {
         Icon(
             imageVector = if (level > 0f) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.6f),
+            tint = Color.White.copy(alpha = 0.80f),
             modifier = Modifier.size(20.dp),
         )
         Spacer(Modifier.width(12.dp))

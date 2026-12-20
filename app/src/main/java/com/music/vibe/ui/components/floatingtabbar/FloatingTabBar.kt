@@ -748,6 +748,7 @@ private fun SharedTransitionScope.ExpandedTabs(
     val currentSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val highPerformanceMode by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
     val selectionSpec: AnimationSpec<Float> = if (reduceAnimation) {
         snap()
     } else {
@@ -758,9 +759,10 @@ private fun SharedTransitionScope.ExpandedTabs(
     val coroutineScope = rememberCoroutineScope()
     val pill = remember { GlassPillMotion(coroutineScope, selectedTabIndex.coerceAtLeast(0)) }
     pill.reduceMotion = reduceAnimation
-    // The lens samples the recorded page, and "reduce dynamic blur" stops that
-    // recording. There the flat pill carries the whole motion on its own.
-    val glassPill = isGlassSupported() && !reduceDynamicBlur
+    // Keep the selection pill as a fast translucent surface (FlatSelectionPill)
+    // so the tab bar never records two extra nested LayerBackdrops (barGlass + tabRow)
+    // on top of the main glass bar and mini-player accessory (capping live glass surfaces to <= 2).
+    val glassPill = false && isGlassSupported() && !reduceDynamicBlur && !highPerformanceMode
     val barGlass = rememberLayerBackdrop()
     val tabRow = rememberLayerBackdrop()
 
@@ -848,7 +850,6 @@ private fun SharedTransitionScope.ExpandedTabs(
                     .clip(shapes.tabBarShape)
                     .then(tabBarContentModifier())
                     .padding(contentPadding)
-                    .animateContentSize()
             ) {
                 if (showPill && (!glassPill || pill.isFlat)) {
                     FlatSelectionPill(

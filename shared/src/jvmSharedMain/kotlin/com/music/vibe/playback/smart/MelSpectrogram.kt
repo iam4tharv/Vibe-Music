@@ -35,32 +35,33 @@ package com.music.vibe.playback.smart
  */
 object MelSpectrogram {
 
-    /** True when the native library loaded. Analysis is optional, so this is a fact, not a fault. */
-    val available: Boolean get() = NativeAnalysisLibrary.available
+    /** True when any backend (Rust native, legacy C++, or pure-Kotlin fallback) is ready. */
+    val available: Boolean get() = true
 
     /** Mel bands per frame; the model's input width. */
-    val mels: Int by lazy { if (available) nativeMelCount() else 128 }
+    val mels: Int by lazy { if (NativeAnalysisLibrary.available) nativeMelCount() else AnalysisFallback.MEL_BANDS }
 
     /** The only sample rate the front end accepts. */
-    val sampleRate: Double by lazy { if (available) nativeSampleRate() else 22_050.0 }
+    val sampleRate: Double by lazy { if (NativeAnalysisLibrary.available) nativeSampleRate() else AnalysisFallback.MEL_SAMPLE_RATE }
 
     /** Samples between frame starts; 441 at 22,050 Hz is exactly 20 ms. */
-    val hop: Int by lazy { if (available) nativeHop() else 441 }
+    val hop: Int by lazy { if (NativeAnalysisLibrary.available) nativeHop() else AnalysisFallback.MEL_HOP }
 
     /** Frames per second of output, which is what beat times are derived from. */
     val frameRate: Double get() = sampleRate / hop
 
     /**
      * Computes the spectrogram for contiguous mono float PCM at [sampleRate].
-     *
-     * Returns null when the native library is missing, the rate is wrong, or the input is shorter
-     * than one padded frame. Callers treat that as "no model prediction available" rather than as
-     * an error; the transition policy already degrades on absent evidence.
+     * Prefers Rust SIMD (`AnalysisNativeHooks`), then legacy C++ if present,
+     * and falls back transparently to [AnalysisFallback].
      */
     fun compute(samples: FloatArray, sampleRate: Double = this.sampleRate): Spectrogram? {
-        if (!available || samples.isEmpty()) return null
-        val values = nativeCompute(samples, sampleRate)
-        if (values.isEmpty()) return null
+        if (samples.isEmpty()) return null
+        val values = AnalysisNativeHooks.computeMel?.invoke(samples, sampleRate)
+            ?: (if (NativeAnalysisLibrary.available) runCatching { nativeCompute(samples, sampleRate) }.getOrNull()?.takeIf { it.isNotEmpty() } else null)
+            ?: AnalysisFallback.computeMel(samples, sampleRate)
+            ?: return null
+        if (values.isEmpty() || values.size % mels != 0) return null
         return Spectrogram(values = values, frames = values.size / mels, mels = mels)
     }
 
@@ -83,17 +84,13 @@ object MelSpectrogram {
 
     /**
      * Converts mono float PCM to [sampleRate], the only rate [compute] accepts.
-     *
-     * A windowed-sinc conversion rather than decimation: dropping samples would fold everything
-     * above 11 kHz back into the band the mel filterbank reads, and an aliased spectrogram yields
-     * a *wrong* beat grid rather than a noisy one, which the planner would then trust.
-     *
-     * Returns the input unchanged when the rates already match, and null when the native library
-     * is missing or the rates are unusable.
+     * Prefers Rust Kaiser-sinc (`AnalysisNativeHooks`), then legacy C++, then [AnalysisFallback].
      */
     fun resample(samples: FloatArray, inputRate: Double, outputRate: Double = sampleRate): FloatArray? {
-        if (!available || samples.isEmpty() || inputRate <= 0 || outputRate <= 0) return null
-        return nativeResample(samples, inputRate, outputRate).takeIf { it.isNotEmpty() }
+        if (samples.isEmpty() || inputRate <= 0 || outputRate <= 0) return null
+        return AnalysisNativeHooks.resampleMono?.invoke(samples, inputRate, outputRate)
+            ?: (if (NativeAnalysisLibrary.available) runCatching { nativeResample(samples, inputRate, outputRate) }.getOrNull()?.takeIf { it.isNotEmpty() } else null)
+            ?: AnalysisFallback.resampleMono(samples, inputRate, outputRate).takeIf { it.isNotEmpty() }
     }
 
     @JvmStatic private external fun nativeCompute(samples: FloatArray, sampleRate: Double): FloatArray

@@ -31,10 +31,12 @@ internal object AudioOutputPolicy {
         requestedMode: OutputPcmMode,
         routeKind: AudioRouting.Kind,
         advertisesPcmFloat: Boolean,
+        advertisesHighResPcm: Boolean = advertisesPcmFloat,
     ): Boolean {
         if (requestedMode != OutputPcmMode.FLOAT_32) return false
         if (routeKind == AudioRouting.Kind.PHONE) return false
         return advertisesPcmFloat ||
+            advertisesHighResPcm ||
             routeKind == AudioRouting.Kind.BLUETOOTH ||
             routeKind == AudioRouting.Kind.WIRED
     }

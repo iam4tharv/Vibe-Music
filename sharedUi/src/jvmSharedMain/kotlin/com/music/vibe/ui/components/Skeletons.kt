@@ -165,7 +165,7 @@ private fun HeroShelfSkeleton() {
                 items(2) {
                     ShimmerBox(
                         modifier = Modifier.width(cardWidth).aspectRatio(HERO_CARD_RATIO),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(22.dp),
                     )
                 }
             }
@@ -204,7 +204,7 @@ fun LazyListScope.recentlyPlayedSkeleton(listLayout: Boolean) {
                         items(2) {
                             ShimmerBox(
                                 modifier = Modifier.width(cardWidth).aspectRatio(HERO_CARD_RATIO),
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(22.dp),
                             )
                         }
                     }

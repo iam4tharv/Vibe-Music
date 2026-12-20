@@ -898,6 +898,11 @@ private fun EqualizerPreset.localizedLabel(): String = stringResource(
         EqualizerPreset.CLASSICAL -> R.string.eq_preset_classical
         EqualizerPreset.SMALL_SPEAKERS -> R.string.eq_preset_small_speakers
         EqualizerPreset.LATE_NIGHT -> R.string.eq_preset_late_night
+        EqualizerPreset.POP -> R.string.eq_preset_pop
+        EqualizerPreset.RNB -> R.string.eq_preset_rnb
+        EqualizerPreset.DANCE -> R.string.eq_preset_dance
+        EqualizerPreset.METAL -> R.string.eq_preset_metal
+        EqualizerPreset.PODCAST -> R.string.eq_preset_podcast
         EqualizerPreset.CUSTOM -> R.string.eq_preset_custom
     },
 )

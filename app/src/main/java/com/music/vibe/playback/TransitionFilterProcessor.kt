@@ -39,9 +39,9 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     private var currentLowPassHz = OPEN_HZ
     private var currentHighPassHz = OFF_HZ
 
-    /** Two integrator states per second-order section, per channel. */
-    private var lowState = FloatArray(0)
-    private var highState = FloatArray(0)
+    /** Two 64-bit integrator states per second-order section, per channel. */
+    private var lowState = DoubleArray(0)
+    private var highState = DoubleArray(0)
 
     private val lowA1 = FloatArray(STAGES)
     private val lowA2 = FloatArray(STAGES)
@@ -121,6 +121,14 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
             currentLowPassHz < OPEN_HZ - SETTLED_HZ || currentHighPassHz > OFF_HZ + SETTLED_HZ ||
             echoEngaged
 
+    internal val targetLowPassHzSnapshot: Float get() = targetLowPassHz
+    internal val targetHighPassHzSnapshot: Float get() = targetHighPassHz
+    internal val echoEngagedSnapshot: Boolean get() = echoEngaged
+    internal val echoDelaySecondsSnapshot: Float get() = echoSeconds
+    internal val echoTargetSendSnapshot: Float get() = echoTargetSend
+    internal val echoTargetDrySnapshot: Float get() = echoTargetDry
+    internal val echoGenerationSnapshot: Int get() = echoGeneration
+
     /**
      * Engages the echo out, or moves it: [delaySeconds] between repeats, [send]
      * how much of the signal is fed into the delay, [dry] how much of it is
@@ -163,8 +171,8 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
         this.channelCount = channelCount
         val requiredSize = channelCount * STAGES * 2
         if (lowState.size != requiredSize) {
-            lowState = FloatArray(requiredSize)
-            highState = FloatArray(requiredSize)
+            lowState = DoubleArray(requiredSize)
+            highState = DoubleArray(requiredSize)
         }
         currentLowPassHz = targetLowPassHz
         currentHighPassHz = targetHighPassHz
@@ -245,8 +253,8 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        lowState.fill(0f)
-        highState.fill(0f)
+        lowState.fill(0.0)
+        highState.fill(0.0)
         currentLowPassHz = targetLowPassHz
         currentHighPassHz = targetHighPassHz
         // Whatever the ring holds is from before the seek; start it clean.
@@ -258,8 +266,8 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
         echoSeenGeneration = echoGeneration - 1
         targetLowPassHz = OPEN_HZ
         targetHighPassHz = OFF_HZ
-        lowState = FloatArray(0)
-        highState = FloatArray(0)
+        lowState = DoubleArray(0)
+        highState = DoubleArray(0)
         channelCount = 0
         sampleRate = 0
     }
@@ -325,8 +333,8 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
      */
     private fun clearStateIfNeeded() {
         if (!filterStateDirty) return
-        lowState.fill(0f)
-        highState.fill(0f)
+        lowState.fill(0.0)
+        highState.fill(0.0)
         filterStateDirty = false
     }
 
@@ -448,35 +456,42 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     }
 
     private fun lowPass(channel: Int, input: Float): Float {
-        var value = input
+        var value = input.toDouble()
         for (stage in 0 until STAGES) {
             val i = (channel * STAGES + stage) * 2
             val ic1 = lowState[i]
             val ic2 = lowState[i + 1]
+            val a1 = lowA1[stage].toDouble()
+            val a2 = lowA2[stage].toDouble()
+            val a3 = lowA3[stage].toDouble()
             val v3 = value - ic2
-            val v1 = lowA1[stage] * ic1 + lowA2[stage] * v3
-            val v2 = ic2 + lowA2[stage] * ic1 + lowA3[stage] * v3
-            lowState[i] = 2f * v1 - ic1
-            lowState[i + 1] = 2f * v2 - ic2
+            val v1 = a1 * ic1 + a2 * v3
+            val v2 = ic2 + a2 * ic1 + a3 * v3
+            lowState[i] = 2.0 * v1 - ic1
+            lowState[i + 1] = 2.0 * v2 - ic2
             value = v2
         }
-        return value
+        return value.toFloat()
     }
 
     private fun highPass(channel: Int, input: Float): Float {
-        var value = input
+        var value = input.toDouble()
         for (stage in 0 until STAGES) {
             val i = (channel * STAGES + stage) * 2
             val ic1 = highState[i]
             val ic2 = highState[i + 1]
+            val a1 = highA1[stage].toDouble()
+            val a2 = highA2[stage].toDouble()
+            val a3 = highA3[stage].toDouble()
+            val k = highK[stage].toDouble()
             val v3 = value - ic2
-            val v1 = highA1[stage] * ic1 + highA2[stage] * v3
-            val v2 = ic2 + highA2[stage] * ic1 + highA3[stage] * v3
-            highState[i] = 2f * v1 - ic1
-            highState[i + 1] = 2f * v2 - ic2
-            value -= highK[stage] * v1 + v2
+            val v1 = a1 * ic1 + a2 * v3
+            val v2 = ic2 + a2 * ic1 + a3 * v3
+            highState[i] = 2.0 * v1 - ic1
+            highState[i + 1] = 2.0 * v2 - ic2
+            value -= k * v1 + v2
         }
-        return value
+        return value.toFloat()
     }
 
     companion object {

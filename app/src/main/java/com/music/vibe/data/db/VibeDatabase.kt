@@ -37,6 +37,7 @@ class VibeDatabase private constructor(
     val listeningStatsDao = ListeningStatsDao(this)
     val smartPlaylistsDao = SmartPlaylistsDao(this)
     val spotifyImportCheckpointDao = SpotifyImportCheckpointDao(this)
+    val heatmapDao = HeatmapDao(this)
 
     @Volatile
     var isV2BackfillDone: Boolean = false
@@ -189,11 +190,35 @@ class VibeDatabase private constructor(
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS heatmaps (
+                video_id TEXT PRIMARY KEY NOT NULL,
+                segment_ms INTEGER NOT NULL,
+                intensity TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_heatmaps_fetched_at ON heatmaps(fetched_at)",
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        ensureSchema(db, oldVersion, newVersion)
+    }
+
+    override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Non-destructively preserve existing tables and user records on version
+        // rollbacks while ensuring all tables, columns, and indices required by
+        // this schema version are present.
+        ensureSchema(db, oldVersion, newVersion)
+    }
+
+    private fun ensureSchema(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
-        if (oldVersion < 2) {
+        if (oldVersion < 2 || newVersion < oldVersion) {
             addColumnIfMissing(db, "downloaded_tracks", "date_added_sec", "INTEGER NOT NULL DEFAULT 0")
             db.execSQL(
                 "CREATE INDEX IF NOT EXISTS idx_downloaded_tracks_date_added ON downloaded_tracks(date_added_sec DESC)",
@@ -204,6 +229,14 @@ class VibeDatabase private constructor(
             addColumnIfMissing(db, "listening_track_stats", "duration_text", "TEXT")
             addColumnIfMissing(db, "spotify_import_checkpoint", "created_playlist_id", "TEXT")
             addColumnIfMissing(db, "spotify_import_checkpoint", "saved_song_count", "INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 3 || newVersion < oldVersion) {
+            addColumnIfMissing(db, "heatmaps", "segment_ms", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, "heatmaps", "intensity", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, "heatmaps", "fetched_at", "INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_heatmaps_fetched_at ON heatmaps(fetched_at)",
+            )
         }
     }
 
@@ -1291,10 +1324,67 @@ class VibeDatabase private constructor(
         }
     }
 
+    data class StoredHeatmapRow(
+        val videoId: String,
+        val segmentMs: Long,
+        val intensity: String,
+        val fetchedAt: Long,
+    )
+
+    class HeatmapDao(private val helper: VibeDatabase) {
+        fun get(videoId: String): StoredHeatmapRow? =
+            runCatchingLogged(TAG, "HeatmapDao.get($videoId)") {
+                helper.readableDatabase.rawQuery(
+                    """
+                    SELECT video_id, segment_ms, intensity, fetched_at
+                    FROM heatmaps
+                    WHERE video_id = ?
+                    LIMIT 1
+                    """.trimIndent(),
+                    arrayOf(videoId),
+                ).use { cursor ->
+                    if (!cursor.moveToFirst()) return@use null
+                    StoredHeatmapRow(
+                        videoId = cursor.getString(0),
+                        segmentMs = cursor.getLong(1),
+                        intensity = cursor.getString(2),
+                        fetchedAt = cursor.getLong(3),
+                    )
+                }
+            }.getOrNull()
+
+        fun upsert(videoId: String, segmentMs: Long, intensity: String, fetchedAt: Long) {
+            runCatchingLogged(TAG, "HeatmapDao.upsert($videoId)") {
+                val cv = ContentValues().apply {
+                    put("video_id", videoId)
+                    put("segment_ms", segmentMs)
+                    put("intensity", intensity)
+                    put("fetched_at", fetchedAt)
+                }
+                helper.writableDatabase.insertWithOnConflict(
+                    "heatmaps",
+                    null,
+                    cv,
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+        }
+
+        fun deleteExpired(validCutoffMs: Long, emptyCutoffMs: Long) {
+            runCatchingLogged(TAG, "HeatmapDao.deleteExpired") {
+                helper.writableDatabase.delete(
+                    "heatmaps",
+                    "(intensity != '' AND fetched_at < ?) OR (intensity = '' AND fetched_at < ?)",
+                    arrayOf(validCutoffMs.toString(), emptyCutoffMs.toString()),
+                )
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "VibeDatabase"
         private const val DATABASE_NAME = "vibe_music.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
         const val BACKFILL_KEY_V2 = "backfill_v2_done"
 
         @Volatile

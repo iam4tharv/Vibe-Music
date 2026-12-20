@@ -1136,6 +1136,16 @@
 
     <string name="eq_preset_late_night">Late night</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dance</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Custom</string>
 
     <string name="translation_language">Translation language</string>
@@ -1290,4 +1300,93 @@
     <string name="spotify_track_unavailable">वह गाना YouTube Music पर नहीं मिला</string>
     <string name="sleep_timer_custom">कस्टम</string>
     <string name="start_sleep_timer">स्लीप टाइमर शुरू करें</string>
+    <string name="add_to_episodes_for_later">“बाद के लिए एपिसोड” में जोड़ें</string>
+    <string name="audiobook_chapter_count">%1$d अध्याय</string>
+    <string name="audiobook_chapters">अध्याय</string>
+    <string name="audiobook_no_chapters">इस पुस्तक के लिए कोई अध्याय नहीं मिला।</string>
+    <string name="audiobook_read_by">वाचक: %1$s</string>
+    <string name="audiobooks">ऑडियोबुक</string>
+    <string name="audiobooks_empty">कोई पुस्तक नहीं मिली।</string>
+    <string name="audiobooks_loading">पुस्तकें लोड हो रही हैं…</string>
+    <string name="audiobooks_search_hint">पुस्तकें खोजें</string>
+    <string name="audiobooks_subtitle">पब्लिक-डोमेन पुस्तकें, सुनाई गईं</string>
+    <string name="best_part_not_found">%1$s के लिए सबसे अच्छा हिस्सा नहीं मिला</string>
+    <string name="continue_listening">सुनना जारी रखें</string>
+    <string name="continue_listening_empty">अभी तक कुछ नहीं चलाया गया।</string>
+    <string name="continue_listening_removed">“सुनना जारी रखें” से हटाया गया</string>
+    <string name="download_all_episodes">सभी एपिसोड डाउनलोड करें</string>
+    <string name="download_book_confirm">क्या %1$d अध्याय डाउनलोड करें?</string>
+    <string name="download_book_started">%1$d अध्याय डाउनलोड हो रहे हैं</string>
+    <string name="download_episode">एपिसोड डाउनलोड करें</string>
+    <string name="download_episodes_confirm">क्या %1$d एपिसोड डाउनलोड करें?</string>
+    <string name="download_episodes_started">%1$d एपिसोड डाउनलोड हो रहे हैं</string>
+    <string name="download_whole_book">पूरी पुस्तक डाउनलोड करें</string>
+    <string name="episode_options">एपिसोड विकल्प</string>
+    <string name="episodes_for_later">बाद के लिए एपिसोड</string>
+    <string name="like_episode">एपिसोड पसंद करें</string>
+    <string name="liked_podcasts">पसंद किए गए पॉडकास्ट</string>
+    <string name="liquid_glass_blur">फ्रॉस्ट ब्लर</string>
+    <string name="liquid_glass_blur_clear">साफ़</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">क्रोमैटिक डिस्पर्शन</string>
+    <string name="liquid_glass_refraction">रिफ्रैक्शन गहराई</string>
+    <string name="liquid_glass_reset">Liquid Glass डिफ़ॉल्ट रीसेट करें</string>
+    <string name="liquid_glass_tilt_highlight">टिल्ट-रिएक्टिव हाइलाइट्स</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">फ़ोन झुकाने पर ग्लास रिम लाइट बदलती है</string>
+    <string name="media_listened">सुना गया</string>
+    <string name="media_resume">%1$s जारी रखें</string>
+    <string name="monthly_views">%1$s मासिक व्यूज़</string>
+    <string name="newest_first">सबसे नए पहले</string>
+    <string name="notification_action_next">अगला</string>
+    <string name="notification_action_previous">पिछला</string>
+    <string name="notification_ready_to_play">चलाने के लिए तैयार</string>
+    <string name="notification_tap_play_to_start">सुनना शुरू करने के लिए प्ले दबाएं</string>
+    <string name="oldest_first">सबसे पुराने पहले</string>
+    <string name="play_from_best_part">सबसे अच्छे हिस्से से चलाएं</string>
+    <string name="podcast_episodes_empty">इस फ़ीड में कोई एपिसोड नहीं है।</string>
+    <string name="podcast_episodes_loading">एपिसोड लोड हो रहे हैं…</string>
+    <string name="podcasts">पॉडकास्ट</string>
+    <string name="podcasts_empty">अभी कोई पॉडकास्ट नहीं है। YouTube Music पर किसी शो को फ़ॉलो करें और वह यहाँ दिखाई देगा।</string>
+    <string name="podcasts_enabled_subtitle">टैब, शेल्फ़ और सर्च फ़िल्टर बंद करें। डिवाइस पर पहले से मौजूद डाउनलोड सुरक्षित रहेंगे।</string>
+    <string name="release_action_community">कम्युनिटी से जुड़ें</string>
+    <string name="release_action_continue">संगीत पर जाएं</string>
+    <string name="release_action_donate">UPI से दान करें</string>
+    <string name="release_action_get_started">शुरू करें</string>
+    <string name="release_action_hide_changelog">चेंजलॉग छिपाएं</string>
+    <string name="release_action_star">GitHub पर स्टार दें</string>
+    <string name="release_action_view_changelog">चेंजलॉग देखें</string>
+    <string name="release_banner_content_description">Vibe Music रिलीज़ शोकेस बैनर</string>
+    <string name="release_subtitle_fresh">लॉसलेस ऑडियो प्लेयर · v%1$s</string>
+    <string name="release_subtitle_update">अपडेटेड और तैयार · v%1$s</string>
+    <string name="release_view_github_releases">GitHub पर पूरा चेंजलॉग देखें</string>
+    <string name="remove_from_continue_listening">“सुनना जारी रखें” से हटाएं</string>
+    <string name="remove_from_episodes_for_later">“बाद के लिए एपिसोड” से हटाएं</string>
+    <string name="search_continue_listening">एपिसोड या शो खोजें</string>
+    <string name="search_podcasts">पॉडकास्ट खोजें</string>
+    <string name="settings_best_part">सबसे अच्छा हिस्सा</string>
+    <string name="settings_best_part_subtitle">गाने के मुख्य हिस्से के लिए क्विक-जंप चिप और स्क्रबर मार्कर दिखाएं</string>
+    <string name="settings_category_podcasts">पॉडकास्ट</string>
+    <string name="smart_download">स्मार्ट डाउनलोड</string>
+    <string name="smart_download_cover">यह वाला और अगले कुछ</string>
+    <string name="smart_download_started">%1$d एपिसोड डाउनलोड हो रहे हैं</string>
+    <string name="unlike_episode">एपिसोड से पसंद हटाएं</string>
+    <string name="welcome_to_vibe_music">Vibe Music में आपका स्वागत है</string>
+    <string name="whats_new_in_vibe_music">%1$s में नया क्या है</string>
+    <string name="your_best_part">आपका सबसे अच्छा हिस्सा</string>
+    <string name="your_shows">आपके शो</string>
+    <string-array name="release_highlights">
+        <item>बैकग्राउंड Spotify इम्पोर्ट: प्रगति नोटिफ़िकेशन और आंशिक सेव के साथ बैकग्राउंड में 200+ ट्रैक वाली प्लेलिस्ट और एल्बम मैच करें।</item>
+        <item>स्मार्ट प्लेलिस्ट: सबसे अधिक सुने गए (30 दिन), हाल ही में जोड़े गए और भूले हुए पसंदीदा के लिए ऑटो-अपडेट होने वाले डायनामिक मिक्स।</item>
+        <item>बैच ट्रैक एक्शन: एक साथ कई ट्रैक डाउनलोड करने, कतार में जोड़ने, प्लेलिस्ट में जोड़ने या हटाने के लिए लंबे समय तक दबाएं या चुनें टैप करें।</item>
+        <item>पूर्ण खाता और सेवा बैकअप: YouTube Music लॉगिन, सेशन और कनेक्टेड सेवा क्रेडेंशियल आसानी से बैकअप और रीस्टोर करें।</item>
+        <item>बेहतर ऑडियो और UI पॉलिश: SQLite-आधारित इतिहास और डाउनलोड, तुरंत स्टार्टअप और परिष्कृत लॉसलेस प्लेबैक।</item>
+    </string-array>
+    <string name="podcast_video_enabled">पॉडकास्ट वीडियो</string>
+    <string name="podcast_video_enabled_subtitle">जिन एपिसोड में वीडियो है उन्हें वीडियो के साथ चलाएं। डेटा बचाने या केवल ऑडियो सुनने के लिए इसे बंद करें।</string>
+    <string name="podcast_video_on">चालू</string>
+    <string name="podcast_video_off">बंद</string>
+    <string name="podcast_switch_to_audio">केवल ऑडियो पर स्विच करें</string>
+    <string name="podcast_watch_video">वीडियो देखें</string>
+    <string name="podcast_keep_your_place">अपनी जगह बनाए रखें</string>
+    <string name="podcast_video_badge_short">वीडियो</string>
 </resources>

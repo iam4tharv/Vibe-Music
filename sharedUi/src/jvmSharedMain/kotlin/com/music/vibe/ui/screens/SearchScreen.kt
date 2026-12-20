@@ -96,6 +96,7 @@ fun SearchScreen(
     currentSong: Song?,
     isPlaying: Boolean,
     onFilterChange: (SearchFilter) -> Unit,
+    availableFilters: List<SearchFilter> = SearchFilter.entries,
     results: UiState<List<SearchResult>>?,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
@@ -228,7 +229,11 @@ fun SearchScreen(
             // that finds nothing would take away the control needed to leave it.
             // They are YouTube's categories, so the Library source has none.
             if (results != null && !suggesting && !searchingLibrary) {
-                SearchFilterTabs(filter = filter, onFilterChange = onFilterChange)
+                SearchFilterTabs(
+                    filter = filter,
+                    onFilterChange = onFilterChange,
+                    availableFilters = availableFilters,
+                )
             }
         }
 
@@ -469,7 +474,7 @@ private fun TopResultCard(
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
-                model = song.thumbnailUrl?.artworkAt(ROW_ART_PX),
+                model = com.music.vibe.ui.components.rememberSizedArtworkRequest(song.thumbnailUrl, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)),
             )
@@ -540,7 +545,11 @@ private fun LazyListScope.searchSuggestions(
     // Skip the echo of the typed text (element 0) — it's already visible in
     // the search field itself — and cap at N so the list stays compact above
     // the playable-media cards.
-    itemsIndexed(suggestions.drop(1).take(3), key = { _, term -> "suggest:$term" }) { _, term ->
+    itemsIndexed(
+        items = suggestions.drop(1).take(3),
+        key = { _, term -> "suggest:$term" },
+        contentType = { _, _ -> "search_suggestion_row" },
+    ) { _, term ->
         SuggestionRow(
             term = term,
             isQueryAction = false,
@@ -699,7 +708,7 @@ private fun TypeaheadSongRow(
     ) {
         Box(Modifier.size(52.dp)) {
             AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+                model = com.music.vibe.ui.components.rememberSizedArtworkRequest(song.thumbnailUrl, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier
                     .size(52.dp)
@@ -803,7 +812,7 @@ private fun RecentSearchEntityRow(
     ) {
         Box(Modifier.size(52.dp)) {
             AsyncImage(
-                model = entity.artworkUrl,
+                model = com.music.vibe.ui.components.rememberSizedArtworkRequest(entity.artworkUrl, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier
                     .size(52.dp)
@@ -862,7 +871,7 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AsyncImage(
-            model = item.thumbnailUrl.artworkAt(ROW_ART_PX),
+            model = com.music.vibe.ui.components.rememberSizedArtworkRequest(item.thumbnailUrl, ROW_ART_PX),
             contentDescription = null,
             modifier = Modifier
                 .size(52.dp)
@@ -902,7 +911,11 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
  * text, and the gutter padding sits inside the scroll so it scrolls with them.
  */
 @Composable
-private fun SearchFilterTabs(filter: SearchFilter, onFilterChange: (SearchFilter) -> Unit) {
+private fun SearchFilterTabs(
+    filter: SearchFilter,
+    onFilterChange: (SearchFilter) -> Unit,
+    availableFilters: List<SearchFilter> = SearchFilter.entries,
+) {
     val haptics = rememberHaptics()
     Row(
         modifier = Modifier
@@ -912,7 +925,7 @@ private fun SearchFilterTabs(filter: SearchFilter, onFilterChange: (SearchFilter
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SearchFilter.entries.forEach { entry ->
+        availableFilters.forEach { entry ->
             val selected = entry == filter
             Box(
                 modifier = Modifier

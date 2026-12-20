@@ -16,6 +16,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -45,9 +46,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -61,6 +67,8 @@ import com.music.vibe.ui.components.floatingtabbar.FloatingTabBarScrollConnectio
 import com.music.vibe.ui.haptics.Haptic
 import com.music.vibe.ui.haptics.rememberHaptics
 import com.music.vibe.ui.player.PlayerDock
+import com.music.vibe.ui.theme.NeonGlassTokens
+import com.music.vibe.ui.theme.SongNeonColors
 
 /**
  * The liquid glass navigation bar: the iOS 26 shape where the now playing
@@ -102,6 +110,7 @@ fun GlassNavBar(
     /** Dragging the bar's player up into the full player. */
     pull: MiniPlayerPull? = null,
     modifier: Modifier = Modifier,
+    neon: SongNeonColors = NeonGlassTokens.DefaultSongNeonColors,
 ) {
     // Held for the same reason [tabs] is. The glass factory below closes over
     // this shape, and a fresh RoundedCornerShape each pass means a fresh factory
@@ -124,9 +133,28 @@ fun GlassNavBar(
     // order, which is where the shape wants it anyway.
     val standaloneIndex = tabs.lastIndex
 
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val isDark = !isLight
+    val sheenBrush = remember(neon, isDark) { neon.sheenBrush(isDark = isDark, intensity = 0.90f) }
+    val borderBrush = remember(neon, isDark) { neon.borderBrush(isDark = isDark, intensity = 1.10f) }
+
     // A factory, not a value — see the note in FloatingTabBar's header. Each of
-    // the three surfaces gets its own glass modifier and so its own shape cache.
-    val glassSurface: @Composable () -> Modifier = { Modifier.liquidGlass(shape = pillShape) }
+    // the surfaces gets its own glass modifier and so its own shape cache.
+    val glassSurface: @Composable () -> Modifier = {
+        Modifier
+            .liquidGlass(shape = pillShape)
+            .background(sheenBrush, pillShape)
+            .border(0.9.dp, borderBrush, pillShape)
+    }
+    // Capped to at most 2 live backdrop-sampling glass surfaces on screen at once
+    // (the main tab pill + standalone search pill); the docked accessory uses the
+    // matching translucent Fresnel-rim surface without a 3rd live backdrop render pass.
+    val accessoryGlassSurface: @Composable () -> Modifier = {
+        Modifier
+            .lightweightLiquidGlass(shape = pillShape)
+            .background(sheenBrush, pillShape)
+            .border(0.9.dp, borderBrush, pillShape)
+    }
 
     FloatingTabBar(
         selectedTabKey = selectedIndex,
@@ -145,6 +173,7 @@ fun GlassNavBar(
                     isPlaying = isPlaying,
                     isLoading = isLoading,
                     contentColor = contentColor,
+                    neon = neon,
                     onPlayPause = onPlayPause,
                     onNext = onNext,
                     onPrevious = onPrevious,
@@ -153,7 +182,7 @@ fun GlassNavBar(
                     onBlockedControl = onBlockedControl,
                     dock = dock,
                     pull = pull,
-                    modifier = accessoryModifier.then(glassSurface()),
+                    modifier = accessoryModifier.then(accessoryGlassSurface()),
                 )
             }
         },
@@ -165,6 +194,7 @@ fun GlassNavBar(
                     isPlaying = isPlaying,
                     isLoading = isLoading,
                     contentColor = contentColor,
+                    neon = neon,
                     onPlayPause = onPlayPause,
                     onNext = onNext,
                     onPrevious = onPrevious,
@@ -173,7 +203,7 @@ fun GlassNavBar(
                     onBlockedControl = onBlockedControl,
                     dock = dock,
                     pull = pull,
-                    modifier = accessoryModifier.fillMaxWidth().then(glassSurface()),
+                    modifier = accessoryModifier.fillMaxWidth().then(accessoryGlassSurface()),
                 )
             }
         },
@@ -182,7 +212,11 @@ fun GlassNavBar(
         colors = FloatingTabBarDefaults.colors(
             backgroundColor = Color.Transparent,
             accessoryBackgroundColor = Color.Transparent,
-            indicatorColor = glassIndicatorColor().copy(alpha = 0.5f),
+            indicatorColor = if (isLight) {
+                neon.primary.copy(alpha = 0.20f)
+            } else {
+                neon.primary.copy(alpha = 0.24f)
+            },
         ),
         // Flat, because the glass is not. Every surface here already draws its
         // own [Shadow.Default] as part of the backdrop pass, and the library's
@@ -206,16 +240,28 @@ fun GlassNavBar(
         ),
         // Held too: this is declared `Any?`, so a fresh list every pass is a
         // changed argument by identity and defeats skipping on its own.
-        contentKey = remember(selectedIndex, tabs, contentColor) {
-            listOf(selectedIndex, tabs, contentColor)
+        contentKey = remember(selectedIndex, tabs, contentColor, neon) {
+            listOf(selectedIndex, tabs, contentColor, neon)
         },
     ) {
+        val spectrumBrush = neon.spectrumBrush
         tabs.forEachIndexed { index, tab ->
             val isSelected = index == selectedIndex
             val tint = if (isSelected) selectedColor else unselectedColor
             val onClick = {
                 if (!isSelected) haptics.play(Haptic.Select)
                 currentOnTabSelected(index)
+            }
+            val iconModifier = if (isSelected) {
+                Modifier
+                    .size(25.dp)
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(brush = spectrumBrush, blendMode = BlendMode.SrcIn)
+                    }
+            } else {
+                Modifier.size(25.dp)
             }
             if (index == standaloneIndex) {
                 standaloneTab(
@@ -224,8 +270,8 @@ fun GlassNavBar(
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(25.dp),
+                            tint = if (isSelected) Color.White else tint,
+                            modifier = iconModifier,
                         )
                     },
                     onClick = onClick,
@@ -237,14 +283,16 @@ fun GlassNavBar(
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(25.dp),
+                            tint = if (isSelected) Color.White else tint,
+                            modifier = iconModifier,
                         )
                     },
                     title = {
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
                             color = tint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -281,6 +329,7 @@ private fun GlassNowPlaying(
     isPlaying: Boolean,
     isLoading: Boolean,
     contentColor: Color,
+    neon: SongNeonColors,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -353,7 +402,7 @@ private fun GlassNowPlaying(
                 ),
         ) {
             AsyncImage(
-                model = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX),
+                model = rememberSongArtworkRequest(song, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier
                     .size(artSize)
@@ -421,7 +470,7 @@ private fun GlassNowPlaying(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
-                        tint = contentColor,
+                        tint = if (isPlaying) neon.primary else contentColor,
                         modifier = Modifier.size(glyphSize),
                     )
                 }

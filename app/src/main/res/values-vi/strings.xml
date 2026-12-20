@@ -889,6 +889,16 @@
 
     <string name="eq_preset_late_night">Late night</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dance</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Custom</string>
 
 
@@ -1207,4 +1217,93 @@
     <string name="spotify_track_unavailable">Không tìm thấy bài hát đó trên YouTube Music</string>
     <string name="sleep_timer_custom">Tùy chỉnh</string>
     <string name="start_sleep_timer">Bắt đầu hẹn giờ ngủ</string>
+    <string name="add_to_episodes_for_later">Thêm vào “Tập nghe sau”</string>
+    <string name="audiobook_chapter_count">%1$d chương</string>
+    <string name="audiobook_chapters">Chương</string>
+    <string name="audiobook_no_chapters">Không tìm thấy chương nào cho sách này.</string>
+    <string name="audiobook_read_by">Người đọc: %1$s</string>
+    <string name="audiobooks">Sách nói</string>
+    <string name="audiobooks_empty">Không tìm thấy sách nào.</string>
+    <string name="audiobooks_loading">Đang tải sách…</string>
+    <string name="audiobooks_search_hint">Tìm kiếm sách</string>
+    <string name="audiobooks_subtitle">Sách thuộc phạm vi công cộng, đọc thành tiếng</string>
+    <string name="best_part_not_found">Không tìm thấy đoạn hay nhất cho %1$s</string>
+    <string name="continue_listening">Tiếp tục nghe</string>
+    <string name="continue_listening_empty">Chưa phát nội dung nào.</string>
+    <string name="continue_listening_removed">Đã xóa khỏi Tiếp tục nghe</string>
+    <string name="download_all_episodes">Tải xuống tất cả các tập</string>
+    <string name="download_book_confirm">Tải xuống %1$d chương?</string>
+    <string name="download_book_started">Đang tải xuống %1$d chương</string>
+    <string name="download_episode">Tải xuống tập</string>
+    <string name="download_episodes_confirm">Tải xuống %1$d tập?</string>
+    <string name="download_episodes_started">Đang tải xuống %1$d tập</string>
+    <string name="download_whole_book">Tải xuống toàn bộ sách</string>
+    <string name="episode_options">Tùy chọn tập</string>
+    <string name="episodes_for_later">Tập nghe sau</string>
+    <string name="like_episode">Thích tập</string>
+    <string name="liked_podcasts">Podcast đã thích</string>
+    <string name="liquid_glass_blur">Độ mờ sương</string>
+    <string name="liquid_glass_blur_clear">Trong suốt</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">Tán sắc màu</string>
+    <string name="liquid_glass_refraction">Độ sâu khúc xạ</string>
+    <string name="liquid_glass_reset">Đặt lại mặc định Liquid Glass</string>
+    <string name="liquid_glass_tilt_highlight">Ánh sáng nổi theo độ nghiêng</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">Thay đổi ánh sáng viền kính khi bạn nghiêng điện thoại</string>
+    <string name="media_listened">Đã nghe</string>
+    <string name="media_resume">Tiếp tục %1$s</string>
+    <string name="monthly_views">%1$s lượt xem hằng tháng</string>
+    <string name="newest_first">Mới nhất trước</string>
+    <string name="notification_action_next">Tiếp theo</string>
+    <string name="notification_action_previous">Trước đó</string>
+    <string name="notification_ready_to_play">Sẵn sàng phát</string>
+    <string name="notification_tap_play_to_start">Chạm phát để bắt đầu nghe</string>
+    <string name="oldest_first">Cũ nhất trước</string>
+    <string name="play_from_best_part">Phát từ đoạn hay nhất</string>
+    <string name="podcast_episodes_empty">Không có tập nào trong nguồn cấp này.</string>
+    <string name="podcast_episodes_loading">Đang tải các tập…</string>
+    <string name="podcasts">Podcast</string>
+    <string name="podcasts_empty">Chưa có podcast nào. Theo dõi một chương trình trên YouTube Music để hiển thị tại đây.</string>
+    <string name="podcasts_enabled_subtitle">Tắt tab, kệ nội dung và bộ lọc tìm kiếm. Các bản tải xuống có sẵn trên thiết bị vẫn được giữ lại.</string>
+    <string name="release_action_community">Tham gia cộng đồng</string>
+    <string name="release_action_continue">Tiếp tục nghe nhạc</string>
+    <string name="release_action_donate">Ủng hộ qua UPI</string>
+    <string name="release_action_get_started">Bắt đầu</string>
+    <string name="release_action_hide_changelog">Ẩn nhật ký thay đổi</string>
+    <string name="release_action_star">Gắn sao trên GitHub</string>
+    <string name="release_action_view_changelog">Xem nhật ký thay đổi</string>
+    <string name="release_banner_content_description">Biểu ngữ giới thiệu phiên bản Vibe Music</string>
+    <string name="release_subtitle_fresh">Trình phát âm thanh Lossless · v%1$s</string>
+    <string name="release_subtitle_update">Đã cập nhật và sẵn sàng · v%1$s</string>
+    <string name="release_view_github_releases">Xem toàn bộ nhật ký thay đổi trên GitHub</string>
+    <string name="remove_from_continue_listening">Xóa khỏi “Tiếp tục nghe”</string>
+    <string name="remove_from_episodes_for_later">Xóa khỏi “Tập nghe sau”</string>
+    <string name="search_continue_listening">Tìm tập hoặc chương trình</string>
+    <string name="search_podcasts">Tìm podcast</string>
+    <string name="settings_best_part">Đoạn hay nhất</string>
+    <string name="settings_best_part_subtitle">Hiển thị nút chuyển nhanh và dấu mốc trên thanh tua cho đoạn nổi bật của bài hát</string>
+    <string name="settings_category_podcasts">Podcast</string>
+    <string name="smart_download">Tải xuống thông minh</string>
+    <string name="smart_download_cover">Tập này và vài tập tiếp theo</string>
+    <string name="smart_download_started">Đang tải xuống %1$d tập</string>
+    <string name="unlike_episode">Bỏ thích tập</string>
+    <string name="welcome_to_vibe_music">Chào mừng đến với Vibe Music</string>
+    <string name="whats_new_in_vibe_music">Có gì mới trong %1$s</string>
+    <string name="your_best_part">Đoạn hay nhất của bạn</string>
+    <string name="your_shows">Chương trình của bạn</string>
+    <string-array name="release_highlights">
+        <item>Nhập Spotify trong nền: Khớp danh sách phát và album hơn 200 bài hát trong nền với thông báo tiến trình và lưu từng phần.</item>
+        <item>Danh sách phát thông minh: Tự động cập nhật danh sách phát động cho Nghe nhiều nhất (30 ngày), Mới thêm gần đây và Yêu thích bị lãng quên.</item>
+        <item>Thao tác hàng loạt bài hát: Nhấn giữ hoặc chạm Chọn để tải xuống, thêm vào hàng đợi, thêm vào danh sách phát hoặc xóa nhiều bài cùng lúc.</item>
+        <item>Sao lưu đầy đủ tài khoản &amp; dịch vụ: Sao lưu và khôi phục liền mạch thông tin đăng nhập YouTube Music, phiên và dịch vụ đã kết nối.</item>
+        <item>Nâng cấp âm thanh &amp; giao diện: Lịch sử và tải xuống dùng SQLite, khởi động tức thì và trải nghiệm phát lossless mượt mà hơn.</item>
+    </string-array>
+    <string name="podcast_video_enabled">Video podcast</string>
+    <string name="podcast_video_enabled_subtitle">Phát video cho các tập có video. Tắt để tiết kiệm dữ liệu hoặc chỉ nghe âm thanh.</string>
+    <string name="podcast_video_on">Bật</string>
+    <string name="podcast_video_off">Tắt</string>
+    <string name="podcast_switch_to_audio">Chuyển sang chỉ âm thanh</string>
+    <string name="podcast_watch_video">Xem video</string>
+    <string name="podcast_keep_your_place">Giữ nguyên vị trí đang phát</string>
+    <string name="podcast_video_badge_short">Video</string>
 </resources>

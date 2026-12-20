@@ -63,6 +63,47 @@ fun ThinSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null,
+    mixing: Boolean = false,
+    mixPulse: MixPulse? = null,
+    loading: Boolean = false,
+    transitionWindow: ClosedFloatingPointRange<Float>? = null,
+    bestMark: Float? = null,
+    idleHeight: Dp = 7.dp,
+    activeHeight: Dp = 12.dp,
+    activeColor: Color = Color.White.copy(alpha = 0.96f),
+    inactiveColor: Color = Color.White.copy(alpha = 0.34f),
+    markerColor: Color = Color.White.copy(alpha = 0.55f),
+) {
+    val currentValue by rememberUpdatedState(value)
+    ThinSlider(
+        valueProvider = { currentValue },
+        onValueChange = onValueChange,
+        modifier = modifier,
+        onValueChangeFinished = onValueChangeFinished,
+        mixing = mixing,
+        mixPulse = mixPulse,
+        loading = loading,
+        transitionWindow = transitionWindow,
+        bestMark = bestMark,
+        idleHeight = idleHeight,
+        activeHeight = activeHeight,
+        activeColor = activeColor,
+        inactiveColor = inactiveColor,
+        markerColor = markerColor,
+    )
+}
+
+/**
+ * Lambda-driven overload of [ThinSlider] that reads [valueProvider] strictly inside the [Canvas]
+ * draw phase so fast-changing playback position updates (16–100 ms) redraw only the bar without
+ * triggering composition or layout.
+ */
+@Composable
+fun ThinSlider(
+    valueProvider: () -> Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    onValueChangeFinished: (() -> Unit)? = null,
     /**
      * Sends the same travelling sheen across the bar while a version swap is crossfading.
      * Kept separate from [loading]: a mix is playback feedback, not a wait state. An Automix
@@ -94,12 +135,14 @@ fun ThinSlider(
      * unplayed bar so the mix is visible before it arrives.
      */
     transitionWindow: ClosedFloatingPointRange<Float>? = null,
+    /** Fraction (`0f..1f`) of the track where the "Best part" highlight starts, drawn as a subtle hairline. */
+    bestMark: Float? = null,
     idleHeight: Dp = 7.dp,
     activeHeight: Dp = 12.dp,
-    activeColor: Color = Color.White.copy(alpha = 0.92f),
-    inactiveColor: Color = Color.White.copy(alpha = 0.26f),
+    activeColor: Color = Color.White.copy(alpha = 0.96f),
+    inactiveColor: Color = Color.White.copy(alpha = 0.34f),
     /** Halfway between the two track colours: visible against unplayed, invisible under played. */
-    markerColor: Color = Color.White.copy(alpha = 0.5f),
+    markerColor: Color = Color.White.copy(alpha = 0.55f),
 ) {
     var dragging by remember { mutableStateOf(false) }
     val height by animateDpAsState(
@@ -199,7 +242,7 @@ fun ThinSlider(
             // brightest on each beat, easing down between them over the unplayed
             // track colour. A drag in progress always shows the finger.
             val cover = if (dragging) 0f else mixPulse?.cover ?: 0f
-            val base = value.coerceIn(0f, 1f)
+            val base = valueProvider().coerceIn(0f, 1f)
             val fraction = base + (1f - base) * cover
             // Scaled by [fillFactor]: retracted to nothing while the sheen
             // runs (two white signals on one bar would read as progress
@@ -217,6 +260,22 @@ fun ThinSlider(
                         size.height,
                     ),
                     cornerRadius = radius,
+                )
+            }
+            bestMark?.takeIf { it in 0.001f..0.999f && fillFactor > 0.2f }?.let { mark ->
+                val tickWidth = 2.dp.toPx()
+                val x = (size.width * mark - tickWidth / 2f).coerceIn(0f, (size.width - tickWidth).coerceAtLeast(0f))
+                val passed = mark <= fraction
+                val tickColor = if (passed) {
+                    Color.Black.copy(alpha = 0.34f * fillFactor)
+                } else {
+                    Color.White.copy(alpha = 0.72f * fillFactor)
+                }
+                drawRoundRect(
+                    color = tickColor,
+                    topLeft = Offset(x, 0f),
+                    size = Size(tickWidth, size.height),
+                    cornerRadius = CornerRadius(tickWidth / 2f),
                 )
             }
         }

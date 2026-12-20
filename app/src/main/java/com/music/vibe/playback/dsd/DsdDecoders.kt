@@ -1,5 +1,8 @@
 package com.music.vibe.playback.dsd
 
+import androidx.annotation.VisibleForTesting
+import com.music.vibe.playback.audio.RustDspBridge
+
 /**
  * Reads a DSD stream's bytes in the container's own layout and hands them on
  * interleaved and most-significant-bit first, whichever container and bit
@@ -24,13 +27,61 @@ class DsdRawSource(val format: DsdFormat) {
         require(!ended && size == readSize && containerBytes.size >= size)
         val count = minOf((size / format.channels).toLong(), format.bytesPerChannel - bytePosition).toInt()
         val samples = minOf(count * 8L, format.sampleCount - bytePosition * 8)
-        for (frame in 0 until count) for (channel in 0 until format.channels) {
-            val index = if (format.container == DsdContainer.DSF) channel * format.blockBytes + frame else frame * format.channels + channel
-            val value = containerBytes[index].toInt() and 255
-            normalized[frame * format.channels + channel] =
-                (if (format.leastSignificantBitFirst) Integer.reverse(value) ushr 24 else value).toByte()
+        val channels = format.channels
+        val isDsf = format.container == DsdContainer.DSF
+        val lsbFirst = format.leastSignificantBitFirst
+
+        val nativeWritten = if (com.music.vibe.playback.audio.RustDspBridge.isLoaded) {
+            com.music.vibe.playback.audio.RustDspBridge.normalizeDsdBlock(
+                srcBytes = containerBytes,
+                dstBytes = normalized,
+                frameCount = count,
+                channels = channels,
+                isDsf = isDsf,
+                blockBytes = format.blockBytes,
+                lsbFirst = lsbFirst,
+            )
+        } else {
+            -1
         }
-        return DsdRawBlock(normalized, count * format.channels, bytePosition * 8, samples).also { bytePosition += count }
+
+        if (nativeWritten != count * channels) {
+            val lut = BIT_REVERSE_LUT
+            if (isDsf) {
+                val blockBytes = format.blockBytes
+                if (lsbFirst) {
+                    for (frame in 0 until count) {
+                        val outBase = frame * channels
+                        for (channel in 0 until channels) {
+                            normalized[outBase + channel] = lut[containerBytes[channel * blockBytes + frame].toInt() and 0xFF]
+                        }
+                    }
+                } else {
+                    for (frame in 0 until count) {
+                        val outBase = frame * channels
+                        for (channel in 0 until channels) {
+                            normalized[outBase + channel] = containerBytes[channel * blockBytes + frame]
+                        }
+                    }
+                }
+            } else {
+                val total = count * channels
+                if (lsbFirst) {
+                    for (i in 0 until total) {
+                        normalized[i] = lut[containerBytes[i].toInt() and 0xFF]
+                    }
+                } else {
+                    System.arraycopy(containerBytes, 0, normalized, 0, total)
+                }
+            }
+        }
+        return DsdRawBlock(normalized, count * channels, bytePosition * 8, samples).also { bytePosition += count }
+    }
+
+    companion object {
+        private val BIT_REVERSE_LUT = ByteArray(256) { v ->
+            (Integer.reverse(v) ushr 24).toByte()
+        }
     }
 }
 
@@ -126,12 +177,42 @@ class DstDecoder(val channels: Int) : AutoCloseable {
 
 data class DstFrame(val offset: Long, val size: Int, val crc: Int? = null)
 
+/**
+ * SACD / ISO 14496-3 DST frame CRC-32: MSB-first (unreflected) polynomial `0x80000011`,
+ * initial register `0`, final XOR `0`. Delegates to `vibe_dsp_rs` when loaded and uses an
+ * identical 256-entry MSB-first lookup table in Kotlin otherwise.
+ */
 object DstFrameCrc {
-    fun calculate(bytes: ByteArray): Int {
+    private const val DST_CRC32_POLY = 0x80000011.toInt()
+
+    private val CRC_TABLE: IntArray = IntArray(256) { i ->
+        var c = i shl 24
+        repeat(8) {
+            c = if (c < 0) (c shl 1) xor DST_CRC32_POLY else (c shl 1)
+        }
+        c
+    }
+
+    fun calculate(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): Int {
+        require(offset >= 0 && length >= 0 && offset + length <= bytes.size) {
+            "Invalid CRC slice [$offset, ${offset + length}) for buffer size ${bytes.size}"
+        }
+        if (length == 0) return 0
+        RustDspBridge.dstCrc32(bytes, offset, length)?.let { return it }
+        return calculateLut(bytes, offset, length)
+    }
+
+    @VisibleForTesting
+    internal fun calculateLut(
+        bytes: ByteArray,
+        offset: Int = 0,
+        length: Int = bytes.size - offset,
+    ): Int {
         var crc = 0
-        for (byte in bytes) {
-            crc = crc xor ((byte.toInt() and 255) shl 24)
-            repeat(8) { crc = if (crc < 0) (crc shl 1) xor 0x80000011.toInt() else crc shl 1 }
+        val end = offset + length
+        for (i in offset until end) {
+            val idx = ((crc ushr 24) xor (bytes[i].toInt() and 0xFF)) and 0xFF
+            crc = (crc shl 8) xor CRC_TABLE[idx]
         }
         return crc
     }

@@ -198,6 +198,67 @@ class EqualizerProcessorTest {
         assertEquals(EqualizerPreset.CUSTOM, EqualizerPreset.matching(List(EqLayout.MANUAL_COUNT) { 7f }))
     }
 
+    @Test
+    fun `every preset round-trips through matching and stays clamped and well separated`() {
+        val nonCustom = EqualizerPreset.entries.filter { it != EqualizerPreset.CUSTOM }
+        for (preset in nonCustom) {
+            for (gain in preset.bands) {
+                assertTrue(
+                    "${preset.name} gain $gain exceeds ±${EqLayout.MANUAL_RANGE_DB} dB",
+                    gain in -EqLayout.MANUAL_RANGE_DB..EqLayout.MANUAL_RANGE_DB,
+                )
+            }
+            assertEquals(preset, EqualizerPreset.matching(preset.bands))
+            val withinTolerance = preset.bands.map { it + 0.02f }
+            assertEquals(preset, EqualizerPreset.matching(withinTolerance))
+            val beyondTolerance = preset.bands.toMutableList().apply { this[3] = this[3] + 0.1f }
+            assertEquals(EqualizerPreset.CUSTOM, EqualizerPreset.matching(beyondTolerance))
+        }
+
+        // Every pair of distinct presets differs by well above MATCH_TOLERANCE_DB so near matches never collide.
+        for (i in nonCustom.indices) {
+            for (j in i + 1 until nonCustom.size) {
+                val a = nonCustom[i]
+                val b = nonCustom[j]
+                val maxAbsDiff = a.bands.indices.maxOf { abs(a.bands[it] - b.bands[it]) }
+                assertTrue(
+                    "${a.name} and ${b.name} are too close (maxAbsDiff=$maxAbsDiff dB)",
+                    maxAbsDiff >= 1.0f,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `boosted presets apply protective negative preamp headroom and avoid clipping`() {
+        val boostedPresets = listOf(
+            EqualizerPreset.POP,
+            EqualizerPreset.RNB,
+            EqualizerPreset.DANCE,
+            EqualizerPreset.METAL,
+            EqualizerPreset.BASS_BOOST,
+        )
+        for (preset in boostedPresets) {
+            val curve = manualCurve(preset.bands)
+            assertTrue(
+                "${preset.name} needs negative preamp headroom compensation, got ${curve.preampDb} dB",
+                curve.preampDb < -1.0f,
+            )
+
+            val processor = EqualizerProcessor()
+            processor.setTuning(enabled = true, curve = curve, balance = 0f)
+            for (hz in listOf(60.0, 400.0, 1_000.0, 6_000.0)) {
+                val input = stereoTone(hz, amplitude = 24_000.0, frames = SAMPLE_RATE)
+                val output = run(processor, input)
+                val peak = output.maxOf { abs(it.toInt()) }
+                assertTrue(
+                    "${preset.name} clipped at ${hz}Hz (peak=$peak)",
+                    peak <= 24_500,
+                )
+            }
+        }
+    }
+
     /** Attenuation only — a curve is never allowed to make itself louder. */
     @Test
     fun `the make-up attenuation never becomes a boost`() {

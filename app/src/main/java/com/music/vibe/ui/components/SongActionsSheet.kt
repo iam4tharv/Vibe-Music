@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -41,15 +42,18 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.PlaylistRemove
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -89,6 +93,7 @@ import com.music.vibe.data.model.LikeStatus
 import com.music.vibe.data.model.ROW_ART_PX
 import com.music.vibe.data.model.Song
 import com.music.vibe.data.model.artworkAt
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import com.music.vibe.data.webdav.WebDavUploads
 import com.music.vibe.download.DownloadState
 import com.music.vibe.download.Downloads
@@ -139,7 +144,7 @@ fun SongActionsSheet(
     likeStatus: LikeStatus,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
-    onStartRadio: () -> Unit,
+    onStartRadio: (() -> Unit)? = null,
     onDownload: () -> Unit,
     /**
      * Copies this track to the WebDAV server. Null hides the row — the caller
@@ -149,7 +154,7 @@ fun SongActionsSheet(
      */
     onUploadToWebDav: (() -> Unit)? = null,
     onToggleLike: () -> Unit,
-    onToggleDislike: () -> Unit,
+    onToggleDislike: (() -> Unit)? = null,
     onAddToPlaylist: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -183,6 +188,10 @@ fun SongActionsSheet(
     onToggleAudioVersion: (() -> Unit)? = null,
     /** Which cut is playing now, so the row can offer the other one. */
     isAudioVersion: Boolean = false,
+    /** Global podcast video preference when opened from a video-capable podcast episode. */
+    podcastVideoEnabled: Boolean? = null,
+    /** Toggles global podcast video playback (turn off to save data or stick to audio). */
+    onTogglePodcastVideoEnabled: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     /**
      * Copies what the app logged while starting this track. Null everywhere
@@ -191,6 +200,12 @@ fun SongActionsSheet(
     onCopyLog: (() -> Unit)? = null,
     /** Opens the timing control offered only by the main player's menu. */
     onLyricsOffset: (() -> Unit)? = null,
+    /** Starts playback of this track directly from its detected or saved best part. */
+    onPlayFromBestPart: (() -> Unit)? = null,
+    /** Opens the "Your best part" timestamp editor from the player overflow menu. */
+    onEditBestPart: (() -> Unit)? = null,
+    /** Formatted saved timestamp (e.g., "1:18") shown next to "Your best part" when customized. */
+    bestPartSavedTimeText: String? = null,
     /** Opens the lyrics share picker offered from the main player's menu when lyrics are loaded. */
     onShareLyrics: (() -> Unit)? = null,
     /**
@@ -241,7 +256,11 @@ fun SongActionsSheet(
         // a substituted copy, the other for a track held on YouTube's own —
         // and between them they are the whole of the choice, which is why they
         // sit in the same place under the same divider.
-        if (onRollbackToOriginal != null || onUpgradeQuality != null || onToggleAudioVersion != null) {
+        if (onRollbackToOriginal != null ||
+            onUpgradeQuality != null ||
+            onToggleAudioVersion != null ||
+            (podcastVideoEnabled != null && onTogglePodcastVideoEnabled != null)
+        ) {
             (onRollbackToOriginal ?: onUpgradeQuality)?.let {
                 ActionRow(
                     icon = if (onRollbackToOriginal != null) {
@@ -266,12 +285,28 @@ fun SongActionsSheet(
             // into it, but still ahead of the divider both share.
             onToggleAudioVersion?.let {
                 ActionRow(
-                    icon = if (isAudioVersion) Icons.Rounded.Videocam else VibeMusicIcons.MusicNote,
+                    icon = when {
+                        isAudioVersion -> Icons.Rounded.Videocam
+                        song.isPodcastOrAudiobook -> Icons.Rounded.Headphones
+                        else -> VibeMusicIcons.MusicNote
+                    },
                     label = stringResource(
                         if (isAudioVersion) R.string.convert_to_video else R.string.convert_to_audio,
                     ),
                     accent = palette.accent,
                     onClick = it,
+                )
+            }
+            if (podcastVideoEnabled != null && onTogglePodcastVideoEnabled != null) {
+                ActionRow(
+                    icon = if (podcastVideoEnabled) Icons.Rounded.SmartDisplay else Icons.Rounded.VideocamOff,
+                    label = stringResource(R.string.podcast_video_enabled),
+                    subtitle = stringResource(R.string.podcast_video_enabled_subtitle),
+                    value = stringResource(
+                        if (podcastVideoEnabled) R.string.podcast_video_on else R.string.podcast_video_off,
+                    ),
+                    accent = palette.accent,
+                    onClick = onTogglePodcastVideoEnabled,
                 )
             }
             GroupSeparator(palette)
@@ -285,13 +320,15 @@ fun SongActionsSheet(
                 accent = palette.accent,
                 onClick = onToggleLike,
             )
-            ActionRow(
-                icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
-                label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
-                tint = if (disliked) palette.accent else null,
-                accent = palette.accent,
-                onClick = onToggleDislike,
-            )
+            onToggleDislike?.let { toggleDislike ->
+                ActionRow(
+                    icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                    label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
+                    tint = if (disliked) palette.accent else null,
+                    accent = palette.accent,
+                    onClick = toggleDislike,
+                )
+            }
             ActionRow(
                 icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                 label = stringResource(R.string.add_to_playlist),
@@ -328,12 +365,22 @@ fun SongActionsSheet(
 
         DownloadRow(song, palette, isOffline, onDownload)
         WebDavUploadRow(song, palette, isOffline, onUploadToWebDav)
-        ActionRow(
-            icon = Icons.Rounded.Radio,
-            label = stringResource(R.string.start_radio),
-            accent = palette.accent,
-            onClick = onStartRadio,
-        )
+        onStartRadio?.let { startRadio ->
+            ActionRow(
+                icon = Icons.Rounded.Radio,
+                label = stringResource(R.string.start_radio),
+                accent = palette.accent,
+                onClick = startRadio,
+            )
+        }
+        onPlayFromBestPart?.let { playBest ->
+            ActionRow(
+                icon = Icons.Rounded.LocalFireDepartment,
+                label = stringResource(R.string.play_from_best_part),
+                accent = palette.accent,
+                onClick = playBest,
+            )
+        }
         ActionRow(
             icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
             label = stringResource(R.string.play_next),
@@ -346,15 +393,17 @@ fun SongActionsSheet(
             accent = palette.accent,
             onClick = onAddToQueue,
         )
-        when (val id = song.albumId) {
-            null -> if (resolvingLinks) {
-                LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
+        if (!song.isPodcastOrAudiobook) {
+            when (val id = song.albumId) {
+                null -> if (resolvingLinks) {
+                    LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
+                }
+                else -> ActionRow(
+                    Icons.Rounded.Album,
+                    stringResource(R.string.open_album),
+                    accent = palette.accent,
+                ) { onOpenAlbum(id) }
             }
-            else -> ActionRow(
-                Icons.Rounded.Album,
-                stringResource(R.string.open_album),
-                accent = palette.accent,
-            ) { onOpenAlbum(id) }
         }
         when (val id = song.artistId) {
             null -> if (resolvingLinks) {
@@ -378,6 +427,15 @@ fun SongActionsSheet(
         // completed downloads use the same player lyric clock (including
         // embedded synced lyrics), so they need this control just as much as
         // streamed songs do.
+        onEditBestPart?.let { editBest ->
+            ActionRow(
+                icon = Icons.Rounded.LocalFireDepartment,
+                label = stringResource(R.string.your_best_part),
+                value = bestPartSavedTimeText,
+                accent = palette.accent,
+                onClick = editBest,
+            )
+        }
         onLyricsOffset?.let {
             ActionRow(
                 icon = Icons.Rounded.Tune,
@@ -435,13 +493,16 @@ internal enum class ActionRowStyle { Sheet, Menu }
 
 internal val LocalActionRowStyle = staticCompositionLocalOf { ActionRowStyle.Sheet }
 
+/** Active artwork palette inside a [TintedSheet], so every row inherits high-contrast ink. */
+internal val LocalSheetPalette = staticCompositionLocalOf<ArtworkPalette?> { null }
+
 /**
  * The popup's colours: the theme's own, so the menu reads the same in light and
  * dark whatever the artwork is. Shaped as an [ArtworkPalette] so every row below
  * takes it exactly as it takes a sleeve's.
  */
 @Composable
-private fun neutralMenuPalette(): ArtworkPalette {
+internal fun neutralMenuPalette(): ArtworkPalette {
     val scheme = MaterialTheme.colorScheme
     return remember(scheme) {
         ArtworkPalette(
@@ -462,7 +523,7 @@ private fun neutralMenuPalette(): ArtworkPalette {
  * are only 44dp apart reads as a row border rather than as a new group.
  */
 @Composable
-private fun GroupSeparator(palette: ArtworkPalette) {
+internal fun GroupSeparator(palette: ArtworkPalette) {
     if (LocalActionRowStyle.current == ActionRowStyle.Menu) {
         Box(
             Modifier
@@ -495,7 +556,7 @@ private fun GroupSeparator(palette: ArtworkPalette) {
  * sheet just grows past the window and sits there stuck at full height.
  */
 @Composable
-private fun TintedSheet(
+internal fun TintedSheet(
     palette: ArtworkPalette,
     imageUrl: String?,
     modifier: Modifier = Modifier,
@@ -505,7 +566,9 @@ private fun TintedSheet(
     Box(
         modifier
             .fillMaxWidth()
-            .clip(SHEET_SHAPE),
+            .clip(SHEET_SHAPE)
+            .background(palette.background)
+            .border(1.dp, palette.onBackground.copy(alpha = 0.22f), SHEET_SHAPE),
     ) {
         ArtworkBackdrop(
             palette = palette,
@@ -516,31 +579,33 @@ private fun TintedSheet(
             washFraction = 0.75f,
             artPx = ROW_ART_PX,
         )
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
-            // Drawn rather than taken from BottomSheetDefaults, whose handle
-            // carries 22dp of padding on each side — half a row's worth of
-            // nothing between the grip and the track it is about. Kept outside
-            // the scrolling rows below so it stays put as a grab target rather
-            // than travelling with the list.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp, bottom = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+        CompositionLocalProvider(LocalSheetPalette provides palette) {
+            Column(Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
+                // Drawn rather than taken from BottomSheetDefaults, whose handle
+                // carries 22dp of padding on each side — half a row's worth of
+                // nothing between the grip and the track it is about. Kept outside
+                // the scrolling rows below so it stays put as a grab target rather
+                // than travelling with the list.
                 Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(palette.onBackground.copy(alpha = 0.55f)),
+                    )
+                }
+                Column(
                     Modifier
-                        .size(width = 34.dp, height = 4.dp)
-                        .clip(CircleShape)
-                        .background(palette.onBackground.copy(alpha = 0.35f)),
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    content = content,
                 )
             }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                content = content,
-            )
         }
     }
 }
@@ -934,14 +999,14 @@ private fun SleepTimerHeader(
             Icon(
                 Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = stringResource(R.string.back),
-                tint = MaterialTheme.colorScheme.onBackground,
+                tint = palette.onBackground,
             )
         }
         Column(Modifier.weight(1f)) {
             Text(
                 text = stringResource(R.string.sleep_timer),
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = palette.onBackground,
             )
             Text(
                 text = when {
@@ -950,7 +1015,7 @@ private fun SleepTimerHeader(
                     else -> stringResource(R.string.pause_after_a_while)
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = palette.onBackgroundVariant,
             )
         }
     }
@@ -977,6 +1042,7 @@ private fun SleepOption(
     accent: Color,
     onClick: () -> Unit,
 ) {
+    val sheetPalette = LocalSheetPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -987,14 +1053,14 @@ private fun SleepOption(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = sheetPalette?.onBackground ?: MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.weight(1f),
         )
         if (value != null) {
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = sheetPalette?.onBackgroundVariant ?: MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(10.dp))
         }
@@ -1046,15 +1112,30 @@ internal fun ActionRow(
     icon: ImageVector,
     label: String,
     value: String? = null,
+    subtitle: String? = null,
     tint: Color? = null,
     accent: Color = MaterialTheme.colorScheme.primary,
+    labelColor: Color? = null,
+    subtitleColor: Color? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val menu = LocalActionRowStyle.current == ActionRowStyle.Menu
+    val sheetPalette = LocalSheetPalette.current
     // The popup sits on a surface rather than the page background, so its
     // text follows the surface's colour — the two differ in light mode.
-    val foreground = if (menu) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onBackground
+    val foreground = labelColor
+        ?: if (menu) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            sheetPalette?.onBackground ?: MaterialTheme.colorScheme.onBackground
+        }
+    val secondary = subtitleColor
+        ?: if (menu) {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        } else {
+            sheetPalette?.onBackgroundVariant ?: MaterialTheme.colorScheme.onSurfaceVariant
+        }
     val alpha = if (enabled) 1f else 0.4f
     val iconView: @Composable () -> Unit = {
         Icon(
@@ -1070,9 +1151,9 @@ internal fun ActionRow(
             .clickable(enabled = enabled, onClick = onClick)
             .then(
                 if (menu) {
-                    Modifier.heightIn(min = 46.dp).padding(horizontal = 18.dp, vertical = 11.dp)
+                    Modifier.heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 11.dp)
                 } else {
-                    Modifier.padding(horizontal = 22.dp, vertical = 15.dp)
+                    Modifier.heightIn(min = 48.dp).padding(horizontal = 22.dp, vertical = 14.dp)
                 },
             ),
         verticalAlignment = Alignment.CenterVertically,
@@ -1083,21 +1164,33 @@ internal fun ActionRow(
             iconView()
             Spacer(Modifier.width(18.dp))
         }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = foreground.copy(alpha = alpha),
-            maxLines = if (menu) 2 else Int.MAX_VALUE,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = foreground.copy(alpha = alpha),
+                maxLines = if (menu) 2 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondary.copy(alpha = alpha),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (value != null) {
             Spacer(Modifier.width(12.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = accent.copy(alpha = alpha),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (menu) {
@@ -1164,6 +1257,7 @@ internal fun SheetTrackHeader(
     modifier: Modifier = Modifier,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
+    val sheetPalette = LocalSheetPalette.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1177,14 +1271,14 @@ internal fun SheetTrackHeader(
                 .size(52.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .thumbnailBorder(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(sheetPalette?.elevated ?: MaterialTheme.colorScheme.surfaceVariant),
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             ExplicitSongTitle(
                 song = song,
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = sheetPalette?.onBackground ?: MaterialTheme.colorScheme.onBackground,
             )
             Text(
                 text = song.artist,

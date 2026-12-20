@@ -7,9 +7,11 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -28,13 +30,16 @@ import com.music.vibe.ui.replay.ReplayCardRow
 import com.music.vibe.ui.replay.ReplayHeroCard
 import com.music.vibe.ui.replay.ReplayStoryPage
 
+/** The Library's way in to LibriVox's public-domain books. */
+const val AUDIOBOOKS_BROWSE_ID = "librivox:books"
+
 // The phone's halves of the shared Library page: its list of folders, what
 // sits on its "On device" shelf, and the way in to Replay at its head.
 
 /**
  * The phone's folders, drawn as a list under the Replay cards: Downloads and
- * Local Music, the song cache when Settings has it shown, and the two remote
- * libraries it can reach.
+ * Local Music, Audiobooks, the song cache when Settings has it shown, and the
+ * two remote libraries it can reach.
  */
 @Composable
 fun libraryLinks(): List<LibraryLink> {
@@ -53,49 +58,72 @@ fun libraryLinks(): List<LibraryLink> {
         ),
         icon = icon,
     )
-    return listOfNotNull(
-        link(
-            Icons.Rounded.Download,
-            stringResource(R.string.downloads),
-            stringResource(R.string.downloaded_songs),
-            "local:downloads",
-        ),
-        link(
-            Icons.Rounded.Folder,
-            stringResource(R.string.local_music),
-            stringResource(R.string.audio_files_on_device),
-            "local:all",
-        ),
-        // Opt-in from Settings → Storage: what the song cache is holding from
-        // YouTube and JioSaavn. See [com.music.vibe.playback.AudioCache.cachedSongs].
-        link(
-            Icons.Rounded.Storage,
-            stringResource(R.string.cached_songs),
-            stringResource(R.string.cached_songs_subtitle),
-            CACHE_FOLDER_BROWSE_ID,
-        ).takeIf { showCacheFolder },
-        // Only once set up in Sources; unconfigured, they'd just be dead ends.
-        link(
-            Icons.Rounded.Cloud,
-            stringResource(R.string.webdav),
-            stringResource(R.string.webdav_subtitle),
-            com.music.vibe.data.webdav.WebDavConfig.BROWSE_ID,
-        ).takeIf { webdavConfigured.isNotBlank() },
-        link(
-            Icons.Rounded.Lan,
-            stringResource(R.string.smb),
-            stringResource(R.string.smb_subtitle),
-            com.music.vibe.data.smb.SmbConfig.BROWSE_ID,
-        ).takeIf { smbHost.isNotBlank() && smbShare.isNotBlank() },
-        // Only while signed in to Spotify in Settings → Accounts; it opens that
-        // account's playlists rather than a browse page.
-        link(
-            Icons.Rounded.Cloud,
-            stringResource(R.string.spotify),
-            stringResource(R.string.spotify_library_subtitle),
-            SPOTIFY_BROWSE_ID,
-        ).takeIf { spotifyConnected.isNotBlank() }?.copy(logo = Res.drawable.spotify_logo),
-    )
+    val downloadsLabel = stringResource(R.string.downloads)
+    val downloadedSongsLabel = stringResource(R.string.downloaded_songs)
+    val localMusicLabel = stringResource(R.string.local_music)
+    val audioFilesOnDeviceLabel = stringResource(R.string.audio_files_on_device)
+    val audiobooksLabel = stringResource(R.string.audiobooks)
+    val audiobooksSubtitleLabel = stringResource(R.string.audiobooks_subtitle)
+    val cachedSongsLabel = stringResource(R.string.cached_songs)
+    val cachedSongsSubtitleLabel = stringResource(R.string.cached_songs_subtitle)
+    val webdavLabel = stringResource(R.string.webdav)
+    val webdavSubtitleLabel = stringResource(R.string.webdav_subtitle)
+    val smbLabel = stringResource(R.string.smb)
+    val smbSubtitleLabel = stringResource(R.string.smb_subtitle)
+    val spotifyLabel = stringResource(R.string.spotify)
+    val spotifyLibrarySubtitleLabel = stringResource(R.string.spotify_library_subtitle)
+    return remember(
+        showCacheFolder, webdavConfigured, smbHost, smbShare, spotifyConnected,
+        downloadsLabel, downloadedSongsLabel, localMusicLabel, audioFilesOnDeviceLabel,
+        audiobooksLabel, audiobooksSubtitleLabel, cachedSongsLabel, cachedSongsSubtitleLabel,
+        webdavLabel, webdavSubtitleLabel, smbLabel, smbSubtitleLabel,
+        spotifyLabel, spotifyLibrarySubtitleLabel,
+    ) {
+        listOfNotNull(
+            link(
+                Icons.Rounded.Download,
+                downloadsLabel,
+                downloadedSongsLabel,
+                "local:downloads",
+            ),
+            link(
+                Icons.Rounded.Folder,
+                localMusicLabel,
+                audioFilesOnDeviceLabel,
+                "local:all",
+            ),
+            link(
+                Icons.Rounded.MenuBook,
+                audiobooksLabel,
+                audiobooksSubtitleLabel,
+                AUDIOBOOKS_BROWSE_ID,
+            ),
+            link(
+                Icons.Rounded.Storage,
+                cachedSongsLabel,
+                cachedSongsSubtitleLabel,
+                CACHE_FOLDER_BROWSE_ID,
+            ).takeIf { showCacheFolder },
+            link(
+                Icons.Rounded.Cloud,
+                webdavLabel,
+                webdavSubtitleLabel,
+                com.music.vibe.data.webdav.WebDavConfig.BROWSE_ID,
+            ).takeIf { webdavConfigured.isNotBlank() },
+            link(
+                Icons.Rounded.Lan,
+                smbLabel,
+                smbSubtitleLabel,
+                com.music.vibe.data.smb.SmbConfig.BROWSE_ID,
+            ).takeIf { smbHost.isNotBlank() && smbShare.isNotBlank() },
+            link(
+                Icons.Rounded.Cloud,
+                spotifyLabel,
+                spotifyLibrarySubtitleLabel,
+                SPOTIFY_BROWSE_ID,
+            ).takeIf { spotifyConnected.isNotBlank() }?.copy(logo = Res.drawable.spotify_logo),
+        )
+    }
 }
 
 /**
@@ -107,20 +135,16 @@ fun libraryLinks(): List<LibraryLink> {
 @Composable
 fun libraryDeviceItems(downloadedReleases: List<SavedCollection>): List<ShelfItem> {
     val downloadedPlaylist = stringResource(R.string.downloaded_playlist)
-    return downloadedReleases.map { release ->
-        ShelfItem(
-            title = release.title,
-            // The credit the release was downloaded with, because this is also
-            // what the page it opens bills itself by — see `headerLines`, which
-            // reads the kind and the owner back out of it. Saying "Downloaded
-            // playlist" here instead would make that header read "Downloaded
-            // playlist" over "PLAYLIST • 12 SONGS", and the shelf this card is on
-            // already says where it lives.
-            subtitle = release.subtitle.ifBlank { if (release.playlist) downloadedPlaylist else "" },
-            thumbnailUrl = release.thumbnailUrl,
-            videoId = null,
-            browseId = Downloads.pageIdFor(release.id),
-        )
+    return remember(downloadedReleases, downloadedPlaylist) {
+        downloadedReleases.map { release ->
+            ShelfItem(
+                title = release.title,
+                subtitle = release.subtitle.ifBlank { if (release.playlist) downloadedPlaylist else "" },
+                thumbnailUrl = release.thumbnailUrl,
+                videoId = null,
+                browseId = Downloads.pageIdFor(release.id),
+            )
+        }
     }
 }
 

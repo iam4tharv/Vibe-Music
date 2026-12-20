@@ -3,6 +3,7 @@ package com.music.vibe.playback
 import com.music.vibe.data.model.PlaybackSourceType
 import com.music.vibe.data.model.QueueTier
 import com.music.vibe.data.model.Song
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import java.util.UUID
 
 /**
@@ -56,7 +57,7 @@ object QueueTimeline {
 
     private fun Song.from(source: QueueSource): Song = copy(
         playbackSource = source.title,
-        playbackSourceType = source.type,
+        playbackSourceType = if (isPodcastOrAudiobook) PlaybackSourceType.PODCASTS else source.type,
         playbackSourceId = source.id,
     )
 

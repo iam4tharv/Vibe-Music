@@ -1091,6 +1091,16 @@
 
     <string name="eq_preset_late_night">Gece dinlemesi</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dans</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Özel</string>
 
     <string name="translation_language">Çeviri dili</string>
@@ -1247,4 +1257,94 @@
     <string name="spotify_track_unavailable">O şarkı YouTube Music’de bulunamadı</string>
     <string name="sleep_timer_custom">Özel</string>
     <string name="start_sleep_timer">Uyku zamanlayıcısını başlat</string>
+
+    <string name="add_to_episodes_for_later">“Sonra dinlenecek bölümler” listesine ekle</string>
+    <string name="audiobook_chapter_count">%1$d bölüm</string>
+    <string name="audiobook_chapters">Bölümler</string>
+    <string name="audiobook_no_chapters">Bu kitap için bölüm bulunamadı.</string>
+    <string name="audiobook_read_by">Seslendiren: %1$s</string>
+    <string name="audiobooks">Sesli kitaplar</string>
+    <string name="audiobooks_empty">Kitap bulunamadı.</string>
+    <string name="audiobooks_loading">Kitaplar yükleniyor…</string>
+    <string name="audiobooks_search_hint">Kitap ara</string>
+    <string name="audiobooks_subtitle">Sesli kamu malı kitaplar</string>
+    <string name="best_part_not_found">%1$s için en iyi bölüm bulunamadı</string>
+    <string name="continue_listening">Dinlemeye devam et</string>
+    <string name="continue_listening_empty">Henüz bir şey çalınmadı.</string>
+    <string name="continue_listening_removed">Dinlemeye devam et listesinden kaldırıldı</string>
+    <string name="download_all_episodes">Tüm bölümleri indir</string>
+    <string name="download_book_confirm">%1$d bölüm indirilsin mi?</string>
+    <string name="download_book_started">%1$d bölüm indiriliyor</string>
+    <string name="download_episode">Bölümü indir</string>
+    <string name="download_episodes_confirm">%1$d bölüm indirilsin mi?</string>
+    <string name="download_episodes_started">%1$d bölüm indiriliyor</string>
+    <string name="download_whole_book">Tüm kitabı indir</string>
+    <string name="episode_options">Bölüm seçenekleri</string>
+    <string name="episodes_for_later">Sonra dinlenecek bölümler</string>
+    <string name="like_episode">Bölümü beğen</string>
+    <string name="liked_podcasts">Beğenilen podcast’ler</string>
+    <string name="liquid_glass_blur">Buzlu bulanıklık</string>
+    <string name="liquid_glass_blur_clear">Net</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">Kromatik dağılım</string>
+    <string name="liquid_glass_refraction">Kırılma derinliği</string>
+    <string name="liquid_glass_reset">Liquid Glass varsayılanlarını sıfırla</string>
+    <string name="liquid_glass_tilt_highlight">Eğime duyarlı kenar ışığı</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">Telefonu eğdikçe cam kenar parıltısını kaydırır</string>
+    <string name="media_listened">Dinlendi</string>
+    <string name="media_resume">Devam et: %1$s</string>
+    <string name="monthly_views">Aylık %1$s görüntüleme</string>
+    <string name="newest_first">Önce en yeniler</string>
+    <string name="notification_action_next">Sonraki</string>
+    <string name="notification_action_previous">Önceki</string>
+    <string name="notification_ready_to_play">Çalmaya hazır</string>
+    <string name="notification_tap_play_to_start">Dinlemeye başlamak için oynat’a dokunun</string>
+    <string name="oldest_first">Önce en eskiler</string>
+    <string name="play_from_best_part">En iyi bölümden çal</string>
+    <string name="podcast_episodes_empty">Bu akışta bölüm yok.</string>
+    <string name="podcast_episodes_loading">Bölümler yükleniyor…</string>
+    <string name="podcasts">Podcast’ler</string>
+    <string name="podcasts_empty">Henüz podcast yok. YouTube Music’te bir programı takip ettiğinizde burada görünür.</string>
+    <string name="podcasts_enabled_subtitle">Sekmeyi, rafları ve arama filtresini kapatır. Cihazdaki mevcut indirmeler korunur.</string>
+    <string name="release_action_community">Topluluğa katıl</string>
+    <string name="release_action_continue">Müziğe devam et</string>
+    <string name="release_action_donate">UPI ile bağış yap</string>
+    <string name="release_action_get_started">Başla</string>
+    <string name="release_action_hide_changelog">Değişiklikleri gizle</string>
+    <string name="release_action_star">GitHub’da yıldızla</string>
+    <string name="release_action_view_changelog">Değişiklik günlüğü</string>
+    <string name="release_banner_content_description">Vibe Music sürüm tanıtım afişi</string>
+    <string name="release_subtitle_fresh">Kayıpsız Ses Oynatıcı · v%1$s</string>
+    <string name="release_subtitle_update">Güncellendi ve hazır · v%1$s</string>
+    <string name="release_view_github_releases">Tam değişiklik günlüğünü GitHub’da gör</string>
+    <string name="remove_from_continue_listening">“Dinlemeye devam et” listesinden kaldır</string>
+    <string name="remove_from_episodes_for_later">“Sonra dinlenecek bölümler” listesinden kaldır</string>
+    <string name="search_continue_listening">Bölüm veya program ara</string>
+    <string name="search_podcasts">Podcast ara</string>
+    <string name="settings_best_part">En iyi bölüm</string>
+    <string name="settings_best_part_subtitle">Şarkının öne çıkan anı için hızlı atlama düğmesi ve çubuk işareti gösterir</string>
+    <string name="settings_category_podcasts">Podcast’ler</string>
+    <string name="smart_download">Akıllı indirme</string>
+    <string name="smart_download_cover">Bu bölüm ve sonraki birkaç bölüm</string>
+    <string name="smart_download_started">%1$d bölüm indiriliyor</string>
+    <string name="unlike_episode">Bölüm beğenisini kaldır</string>
+    <string name="welcome_to_vibe_music">Vibe Music’e Hoş Geldiniz</string>
+    <string name="whats_new_in_vibe_music">%1$s Sürümündeki Yenilikler</string>
+    <string name="your_best_part">Senin en iyi bölümün</string>
+    <string name="your_shows">Programların</string>
+    <string-array name="release_highlights">
+        <item>Arka planda Spotify içe aktarma: 200+ parçalık çalma listelerini ve albümleri ilerleme bildirimleri ve kısmi kayıtla eşleştirin.</item>
+        <item>Akıllı çalma listeleri: En Çok Dinlenenler (30 Gün), Son Eklenenler ve Unutulan Favoriler için otomatik miksler.</item>
+        <item>Toplu parça işlemleri: Birden çok parçayı tek seferde indirmek, sıraya almak veya listeye eklemek için uzun basın veya Seç’e dokunun.</item>
+        <item>Tam hesap ve hizmet yedekleri: YouTube Music oturumlarını ve bağlı hizmet bilgilerini kolayca yedekleyip geri yükleyin.</item>
+        <item>Geliştirilmiş ses ve arayüz: SQLite destekli geçmiş ve indirmeler, anında açılış ve iyileştirilmiş kayıpsız oynatma.</item>
+    </string-array>
+    <string name="podcast_video_enabled">Podcast videosu</string>
+    <string name="podcast_video_enabled_subtitle">Videosu bulunan bölümler için videoyu oynatır. Veri tasarrufu yapmak veya yalnızca ses dinlemek için kapatın.</string>
+    <string name="podcast_video_on">Açık</string>
+    <string name="podcast_video_off">Kapalı</string>
+    <string name="podcast_switch_to_audio">Yalnızca sese geç</string>
+    <string name="podcast_watch_video">Videoyu izle</string>
+    <string name="podcast_keep_your_place">Kaldığın yerden devam et</string>
+    <string name="podcast_video_badge_short">Video</string>
 </resources>

@@ -15,6 +15,8 @@ import java.nio.ByteOrder
 // Skia bitmaps are always CPU-readable.
 actual fun ImageRequest.Builder.forPixelAccess(): ImageRequest.Builder = this
 
+actual fun ImageRequest.Builder.forHardwareDisplay(): ImageRequest.Builder = this
+
 actual fun Image.toImageBitmap(): ImageBitmap = toBitmap().asComposeImageBitmap()
 
 actual fun imageBitmapOf(pixels: IntArray, width: Int, height: Int): ImageBitmap {

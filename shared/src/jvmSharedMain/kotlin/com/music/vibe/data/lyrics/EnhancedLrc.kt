@@ -11,6 +11,17 @@ package com.music.vibe.data.lyrics
  * serves. Only starts are written down, so each word runs until the next one
  * begins, and the last word of a line until the next line does.
  */
+/**
+ * Optional native accelerator hooks for lyrics parsing and entity decoding.
+ * Pure-Kotlin implementations remain the default whenever no hook is installed
+ * or when a hook returns null.
+ */
+object LyricsNativeHooks {
+    @Volatile var parseEnhancedLrc: ((lrc: String) -> List<LyricLine>?)? = null
+    @Volatile var parseTtml: ((ttml: String) -> List<LyricLine>?)? = null
+    @Volatile var decodeEntities: ((text: String) -> String?)? = null
+}
+
 object EnhancedLrc {
 
     private val LINE = Regex("""^\[(\d{1,3}):(\d{2})[.:](\d{2,3})](.*)$""")
@@ -18,6 +29,7 @@ object EnhancedLrc {
 
     /** Empty when [lrc] carries no word stamps — the caller can then fall back. */
     fun parse(lrc: String): List<LyricLine> {
+        LyricsNativeHooks.parseEnhancedLrc?.invoke(lrc)?.let { return it }
         val rows = lrc.lineSequence()
             .mapNotNull { line -> LINE.matchEntire(line.trim()) }
             .map { match ->
@@ -74,21 +86,49 @@ object EnhancedLrc {
 
     /**
      * SimpMusic serves its rich sync HTML-escaped, so an apostrophe arrives as
-     * `&#x27;` and would be sung literally. Metrolist shipped that bug; this
-     * is the fix.
+     * `&#x27;` and would be sung literally. Single-pass scanning prevents
+     * `&amp;#x27;` double-decoding and preserves astral codepoints such as `&#x1F3B5;`.
      */
     fun decodeEntities(text: String): String {
         if ('&' !in text) return text
-        return text
-            .replace(Regex("&#x([0-9a-fA-F]+);")) { it.groupValues[1].toInt(16).toChar().toString() }
-            .replace(Regex("&#(\\d+);")) { it.groupValues[1].toInt().toChar().toString() }
-            .replace("&apos;", "'")
-            .replace("&quot;", "\"")
-            .replace("&nbsp;", " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            // Last, so "&amp;#x27;" doesn't decode twice into an apostrophe.
-            .replace("&amp;", "&")
+        LyricsNativeHooks.decodeEntities?.invoke(text)?.let { return it }
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == '&') {
+                val semi = text.indexOf(';', i + 1)
+                if (semi in (i + 2)..(i + 12)) {
+                    val entity = text.substring(i + 1, semi)
+                    val decoded = decodeSingleEntity(entity)
+                    if (decoded != null) {
+                        out.append(decoded)
+                        i = semi + 1
+                        continue
+                    }
+                }
+            }
+            out.append(text[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun decodeSingleEntity(entity: String): String? = when {
+        entity.startsWith("#x") || entity.startsWith("#X") -> {
+            val cp = entity.substring(2).toIntOrNull(16) ?: return null
+            if (Character.isValidCodePoint(cp) && cp !in 0xD800..0xDFFF) String(Character.toChars(cp)) else null
+        }
+        entity.startsWith("#") -> {
+            val cp = entity.substring(1).toIntOrNull(10) ?: return null
+            if (Character.isValidCodePoint(cp) && cp !in 0xD800..0xDFFF) String(Character.toChars(cp)) else null
+        }
+        entity == "apos" -> "'"
+        entity == "quot" -> "\""
+        entity == "nbsp" -> " "
+        entity == "lt" -> "<"
+        entity == "gt" -> ">"
+        entity == "amp" -> "&"
+        else -> null
     }
 
     private const val TAIL_MS = 800L

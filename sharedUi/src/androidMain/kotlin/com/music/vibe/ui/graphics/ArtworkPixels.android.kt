@@ -12,6 +12,8 @@ import coil3.toBitmap
 
 actual fun ImageRequest.Builder.forPixelAccess(): ImageRequest.Builder = allowHardware(false)
 
+actual fun ImageRequest.Builder.forHardwareDisplay(): ImageRequest.Builder = allowHardware(true)
+
 actual fun Image.toImageBitmap(): ImageBitmap = toBitmap().asImageBitmap()
 
 actual fun imageBitmapOf(pixels: IntArray, width: Int, height: Int): ImageBitmap =

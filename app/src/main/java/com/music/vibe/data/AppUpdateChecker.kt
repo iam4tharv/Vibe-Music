@@ -40,16 +40,27 @@ object AppUpdateChecker {
         val notes: String?,
     )
 
+    data class ReleaseChangelog(
+        val version: String,
+        val title: String?,
+        val markdownBody: String,
+        val bullets: List<String>,
+        val releaseUrl: String,
+    )
+
     private const val CACHE_SUBDIR = "updates"
 
+    const val RELEASES_PAGE_URL =
+        "https://github.com/iam4tharv/vibe-music/releases"
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/iam4tharv/vibe-music/releases/latest"
-    private const val TAG_RELEASE_URL_PREFIX =
-        "https://api.github.com/repos/iam4tharv/vibe-music/releases/tags/v"
+    private const val TAG_RELEASE_API_PREFIX =
+        "https://api.github.com/repos/iam4tharv/vibe-music/releases/tags/"
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private val releaseNotesCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val releaseChangelogCache = java.util.concurrent.ConcurrentHashMap<String, ReleaseChangelog>()
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
     val available = _available.asStateFlow()
@@ -69,6 +80,102 @@ object AppUpdateChecker {
     @Volatile
     private var downloadCancelled = false
 
+    fun releaseTagUrl(versionName: String): String {
+        val cleanVersion = versionName.removePrefix("v").trim()
+        return if (cleanVersion.isEmpty()) {
+            RELEASES_PAGE_URL
+        } else {
+            "$RELEASES_PAGE_URL/tag/v$cleanVersion"
+        }
+    }
+
+    /**
+     * Fetches the full GitHub release changelog for [versionName] (matching tags `v<version>`
+     * and `<version>` first, then base version, and finally `/releases/latest` as a fallback),
+     * caching the parsed markdown and bullets for the session.
+     */
+    suspend fun fetchReleaseChangelog(versionName: String): ReleaseChangelog? = withContext(Dispatchers.IO) {
+        val cleanVersion = versionName.removePrefix("v").trim()
+        if (cleanVersion.isEmpty()) return@withContext null
+
+        releaseChangelogCache[cleanVersion]?.let { return@withContext it }
+
+        // Reuse already-fetched notes only when `_available` is actually for this version
+        _available.value?.let { availableInfo ->
+            val availableVersion = availableInfo.version.removePrefix("v").trim()
+            val availableNotes = availableInfo.notes?.trim().orEmpty()
+            if (availableVersion == cleanVersion && availableNotes.isNotEmpty()) {
+                val bullets = parseReleaseBodyToBullets(availableNotes)
+                val changelog = ReleaseChangelog(
+                    version = availableVersion,
+                    title = null,
+                    markdownBody = availableNotes,
+                    bullets = bullets,
+                    releaseUrl = availableInfo.releaseUrl,
+                )
+                releaseChangelogCache[cleanVersion] = changelog
+                if (bullets.isNotEmpty()) {
+                    releaseNotesCache[cleanVersion] = bullets
+                }
+                return@withContext changelog
+            }
+        }
+
+        val baseVersion = cleanVersion.substringBefore('-').trim()
+        val urlsToTry = buildList {
+            add("${TAG_RELEASE_API_PREFIX}v$cleanVersion")
+            add("${TAG_RELEASE_API_PREFIX}$cleanVersion")
+            if (baseVersion.isNotEmpty() && baseVersion != cleanVersion) {
+                add("${TAG_RELEASE_API_PREFIX}v$baseVersion")
+                add("${TAG_RELEASE_API_PREFIX}$baseVersion")
+            }
+            add(LATEST_RELEASE_URL)
+        }
+
+        for (url in urlsToTry) {
+            val parsed = runCatching {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "VibeMusic-Android")
+                    .build()
+                val rawJson = Http.client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) null else response.body.string()
+                } ?: return@runCatching null
+
+                val release = json.parseToJsonElement(rawJson) as? JsonObject ?: return@runCatching null
+                val body = release["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (body.isEmpty()) return@runCatching null
+
+                val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull
+                    ?.removePrefix("v")
+                    ?.trim()
+                    .orEmpty()
+                    .ifBlank { cleanVersion }
+                val title = release["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val htmlUrl = release["html_url"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: releaseTagUrl(tag)
+
+                ReleaseChangelog(
+                    version = tag,
+                    title = title,
+                    markdownBody = body,
+                    bullets = parseReleaseBodyToBullets(body),
+                    releaseUrl = htmlUrl,
+                )
+            }.getOrNull()
+
+            if (parsed != null) {
+                releaseChangelogCache[cleanVersion] = parsed
+                if (parsed.bullets.isNotEmpty()) {
+                    releaseNotesCache[cleanVersion] = parsed.bullets
+                }
+                return@withContext parsed
+            }
+        }
+        null
+    }
+
     /**
      * Fetches the release changelog for [versionName] from GitHub Releases (trying the
      * matching tag first and falling back to `/releases/latest`), parses its markdown body
@@ -77,44 +184,7 @@ object AppUpdateChecker {
     suspend fun fetchReleaseNotes(versionName: String): List<String> = withContext(Dispatchers.IO) {
         val cleanVersion = versionName.removePrefix("v").trim()
         releaseNotesCache[cleanVersion]?.let { return@withContext it }
-
-        // Reuse already-fetched notes if `check()` already populated `_available`
-        _available.value?.notes?.let { cachedNotes ->
-            val parsed = parseReleaseBodyToBullets(cachedNotes)
-            if (parsed.isNotEmpty()) {
-                releaseNotesCache[cleanVersion] = parsed
-                return@withContext parsed
-            }
-        }
-
-        val baseVersion = cleanVersion.substringBefore('-').trim()
-        val urlsToTry = buildList {
-            add("$TAG_RELEASE_URL_PREFIX$cleanVersion")
-            if (baseVersion.isNotEmpty() && baseVersion != cleanVersion) {
-                add("$TAG_RELEASE_URL_PREFIX$baseVersion")
-            }
-            add(LATEST_RELEASE_URL)
-        }
-        for (url in urlsToTry) {
-            val notes = runCatching {
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "VibeMusic-Android")
-                    .build()
-                val rawJson = Http.client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) null else response.body.string()
-                } ?: return@runCatching emptyList()
-                val release = json.parseToJsonElement(rawJson) as? JsonObject ?: return@runCatching emptyList()
-                val body = release["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                parseReleaseBodyToBullets(body)
-            }.getOrDefault(emptyList())
-
-            if (notes.isNotEmpty()) {
-                releaseNotesCache[cleanVersion] = notes
-                return@withContext notes
-            }
-        }
-        emptyList()
+        fetchReleaseChangelog(cleanVersion)?.bullets.orEmpty()
     }
 
     internal fun parseReleaseBodyToBullets(body: String): List<String> {
@@ -285,24 +355,34 @@ object AppUpdateChecker {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
-            context.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                    .setData(Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        .setData(Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { err ->
+                _download.value = DownloadState.Failed(
+                    err.message ?: "Could not open install permission settings",
+                )
+            }
             return
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        context.startActivity(
-            Intent(Intent.ACTION_INSTALL_PACKAGE)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-                .putExtra(Intent.EXTRA_RETURN_RESULT, true)
-                .addFlags(
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_ACTIVITY_NEW_TASK,
-                ),
-        )
+                )
+            }
+            context.startActivity(installIntent)
+        }.onFailure { err ->
+            _download.value = DownloadState.Failed(
+                err.message ?: "Could not launch package installer",
+            )
+        }
     }
 
     /** A version split into its numeric dotted parts and whether it carries a "-suffix" (e.g. "-beta2"). */

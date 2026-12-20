@@ -55,9 +55,22 @@ object WebmTagger {
         coverMime: String,
         /** The A2 form, under a name of this app's own — see [WORD_LYRICS_FIELD]. */
         wordLyrics: String? = null,
-    ): ByteArray = runCatching {
-        insert(bytes, buildTail(title, artist, album, lyrics, cover, coverMime, wordLyrics))
-    }.getOrDefault(bytes)
+    ): ByteArray {
+        com.music.vibe.playback.audio.RustCoreBridge.tagWebm(
+            bytes = bytes,
+            title = title,
+            artist = artist,
+            album = album,
+            lyrics = lyrics,
+            wordLyrics = wordLyrics,
+            wordField = WORD_LYRICS_FIELD,
+            cover = cover,
+            coverMime = coverMime,
+        )?.let { return it }
+        return runCatching {
+            insert(bytes, buildTail(title, artist, album, lyrics, cover, coverMime, wordLyrics))
+        }.getOrDefault(bytes)
+    }
 
     private fun insert(bytes: ByteArray, tail: ByteArray): ByteArray {
         if (tail.isEmpty()) return bytes

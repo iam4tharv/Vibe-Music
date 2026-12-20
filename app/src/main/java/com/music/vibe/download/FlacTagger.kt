@@ -83,6 +83,17 @@ object FlacTagger {
         coverMime: String,
         wordLyrics: String? = null,
     ): Rewrite? {
+        com.music.vibe.playback.audio.RustCoreBridge.tagFlacHeader(
+            head = head,
+            title = title,
+            artist = artist,
+            album = album,
+            lyrics = lyrics,
+            wordLyrics = wordLyrics,
+            wordField = WORD_LYRICS_FIELD,
+            cover = cover,
+            coverMime = coverMime,
+        )?.let { return Rewrite(it.metadata, it.audioStart) }
         if (!head.regionMatches(0, MAGIC)) return null
 
         // The block chain. Each header is one byte of flags — bit 7 marks the

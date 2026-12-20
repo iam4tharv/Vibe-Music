@@ -70,6 +70,8 @@ fun applyWindowPerformanceMode(
 ) {
     try {
         val params = window.attributes
+        val targetModeId: Int
+        val targetRate: Float
         if (enabled) {
             val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 targetView.context.display ?: @Suppress("DEPRECATION") window.windowManager.defaultDisplay
@@ -80,24 +82,37 @@ fun applyWindowPerformanceMode(
             val bestMode = display.findBestPerformanceDisplayMode(targetRefreshRate = refreshRate)
             val resolvedRate = bestMode?.refreshRate ?: refreshRate.toFloat()
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && bestMode != null) {
-                params.preferredDisplayModeId = bestMode.modeId
+            targetModeId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && bestMode != null) {
+                bestMode.modeId
+            } else {
+                params.preferredDisplayModeId
             }
-            params.preferredRefreshRate = resolvedRate
+            targetRate = resolvedRate
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                params.preferredDisplayModeId = 0
-            }
-            params.preferredRefreshRate = 0f
+            targetModeId = 0
+            targetRate = 0f
         }
-        window.attributes = params
+
+        val modeChanged = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            params.preferredDisplayModeId != targetModeId
+        val rateChanged = params.preferredRefreshRate != targetRate
+        if (modeChanged || rateChanged) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                params.preferredDisplayModeId = targetModeId
+            }
+            params.preferredRefreshRate = targetRate
+            window.attributes = params
+        }
 
         if (Build.VERSION.SDK_INT >= 35) {
             runCatching {
-                targetView.requestedFrameRate = if (enabled) {
+                val desiredFrameRate = if (enabled) {
                     View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                 } else {
                     View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+                }
+                if (targetView.requestedFrameRate != desiredFrameRate) {
+                    targetView.requestedFrameRate = desiredFrameRate
                 }
             }
         }

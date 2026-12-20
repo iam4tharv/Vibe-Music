@@ -28,6 +28,8 @@ import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.util.Log
+import androidx.annotation.VisibleForTesting
+import com.music.vibe.playback.audio.RustDspBridge
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
@@ -49,6 +51,13 @@ object AudioDecoder {
 
     private const val TAG = "Vibe MusicAudioDecoder"
     private const val TIMEOUT_US = 10_000L
+
+    /**
+     * Minimum frame count per contiguous direct PCM buffer before offloading mono downmix
+     * across JNI to Rust. Small MediaCodec chunks (1k–4k frames) run faster in tight JIT
+     * Kotlin without JNI boundary/array-copy overhead.
+     */
+    internal const val RUST_DOWNMIX_MIN_FRAMES = 65_536
 
     /** Decoded mono PCM at the container's own sample rate; the caller resamples. */
     data class Pcm(val samples: FloatArray, val sampleRate: Double)
@@ -264,21 +273,60 @@ object AudioDecoder {
     }
 
     /** Downmixes one 16-bit PCM output buffer to mono float in [-1, 1]. */
-    private fun toMono(buffer: ByteBuffer, info: MediaCodec.BufferInfo, channels: Int): FloatArray {
+    private fun toMono(buffer: ByteBuffer, info: MediaCodec.BufferInfo, channels: Int): FloatArray =
+        downmixBufferToMono(buffer, info.offset, info.size, channels)
+
+    @VisibleForTesting
+    internal fun downmixBufferToMono(
+        buffer: ByteBuffer,
+        offset: Int,
+        size: Int,
+        channels: Int,
+    ): FloatArray {
         val safeChannels = max(1, channels)
+        val frameBytes = safeChannels * 2
+        val frames = size / frameBytes
+        if (frames <= 0) return FloatArray(0)
+
+        val mono = FloatArray(frames)
+        if (frames >= RUST_DOWNMIX_MIN_FRAMES && buffer.isDirect && RustDspBridge.isLoaded) {
+            val written = RustDspBridge.downmixPcm16MonoDirect(
+                inputBuffer = buffer,
+                byteOffset = offset,
+                byteLen = frames * frameBytes,
+                channels = safeChannels,
+                dst = mono,
+                dstOffset = 0,
+                maxFrames = frames,
+            )
+            if (written == frames) return mono
+        }
+
         val shorts = buffer.duplicate().apply {
             order(ByteOrder.LITTLE_ENDIAN)
-            position(info.offset)
-            limit(info.offset + info.size)
+            position(offset)
+            limit(offset + frames * frameBytes)
         }.asShortBuffer()
-        val frames = shorts.remaining() / safeChannels
-        val mono = FloatArray(frames)
-        val frame = ShortArray(safeChannels)
-        for (index in 0 until frames) {
-            shorts.get(frame, 0, safeChannels)
-            var sum = 0
-            for (value in frame) sum += value
-            mono[index] = (sum / safeChannels.toFloat()) / 32768f
+
+        val scale = (1f / 32768f) / safeChannels.toFloat()
+        if (safeChannels == 1) {
+            for (i in 0 until frames) {
+                mono[i] = shorts.get(i) * (1f / 32768f)
+            }
+        } else if (safeChannels == 2) {
+            for (i in 0 until frames) {
+                val base = i * 2
+                mono[i] = (shorts.get(base).toInt() + shorts.get(base + 1).toInt()) * scale
+            }
+        } else {
+            for (i in 0 until frames) {
+                val base = i * safeChannels
+                var sum = 0
+                for (c in 0 until safeChannels) {
+                    sum += shorts.get(base + c).toInt()
+                }
+                mono[i] = sum * scale
+            }
         }
         return mono
     }
@@ -301,19 +349,29 @@ object AudioDecoder {
         right: MutableList<FloatArray>,
     ) {
         val safeChannels = max(1, channels)
+        val frameBytes = safeChannels * 2
+        val frames = info.size / frameBytes
+        if (frames <= 0) return
+
         val shorts = buffer.duplicate().apply {
             order(ByteOrder.LITTLE_ENDIAN)
             position(info.offset)
-            limit(info.offset + info.size)
+            limit(info.offset + frames * frameBytes)
         }.asShortBuffer()
-        val frames = shorts.remaining() / safeChannels
         val leftChunk = FloatArray(frames)
         val rightChunk = FloatArray(frames)
-        val frame = ShortArray(safeChannels)
-        for (index in 0 until frames) {
-            shorts.get(frame, 0, safeChannels)
-            leftChunk[index] = frame[0] / 32768f
-            rightChunk[index] = (if (safeChannels > 1) frame[1] else frame[0]) / 32768f
+        if (safeChannels == 1) {
+            for (i in 0 until frames) {
+                val sample = shorts.get(i) * (1f / 32768f)
+                leftChunk[i] = sample
+                rightChunk[i] = sample
+            }
+        } else {
+            for (i in 0 until frames) {
+                val base = i * safeChannels
+                leftChunk[i] = shorts.get(base) * (1f / 32768f)
+                rightChunk[i] = shorts.get(base + 1) * (1f / 32768f)
+            }
         }
         left += leftChunk
         right += rightChunk

@@ -2,124 +2,129 @@ package com.music.vibe.auth
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.music.vibe.data.DebugLog as Log
+import java.util.HashMap
 
 /**
- * Encrypted preferences that repair themselves when their keyset stops
- * matching the device's Keystore.
- *
- * An [EncryptedSharedPreferences] file carries its Tink keyset wrapped by a
- * Keystore key, and the Keystore key never leaves the device. Anything that
- * restores the file without the key (auto-backup, a device transfer) leaves a
- * keyset nothing can unwrap: every open fails with keymint's
- * `VERIFICATION_FAILED`, measured on-device on every launch, and the old
- * fallback then kept credentials in plain prefs forever. The file's contents
- * are unreadable either way, so it is deleted and recreated, and whatever the
- * plain fallback collected meanwhile is moved back in.
- *
- * A Keystore that can't be used at all, which a handful of OEM builds ship,
- * still degrades to the plain file rather than failing launch.
+ * Jetpack `security-crypto` ([EncryptedSharedPreferences] + [MasterKey]) storage
+ * with a non-destructive plaintext [SharedPreferences] fallback when Android
+ * Keystore / Tink cannot open on an OEM device, plus automatic forward migration
+ * back into the encrypted store if Keystore later becomes available.
  */
 internal object EncryptedPrefs {
 
     private const val TAG = "VibeMusic"
-
-    /** Tink's own entry inside the prefs file; its presence is what makes a failed open a stale keyset. */
-    private const val KEYSET_ENTRY = "__androidx_security_crypto_encrypted_prefs_key_keyset__"
-
-    /** One store per file per process; every failed open was a Keystore round trip. */
     private val opened = HashMap<String, SharedPreferences>()
 
-    @Synchronized
-    fun open(context: Context, name: String, plainName: String): SharedPreferences =
-        opened.getOrPut(name) { resolve(context.applicationContext, name, plainName) }
-
-    private fun resolve(context: Context, name: String, plainName: String): SharedPreferences {
-        val encrypted = try {
-            create(context, name)
-        } catch (e: Throwable) {
-            val staleKeyset = isUnverifiable(e) &&
-                context.getSharedPreferences(name, Context.MODE_PRIVATE).contains(KEYSET_ENTRY)
-            if (!staleKeyset) {
-                Log.w(TAG, "EncryptedSharedPreferences unavailable for $name, falling back: ${describe(e)}")
-                return context.getSharedPreferences(plainName, Context.MODE_PRIVATE)
-            }
-            Log.w(TAG, "$name's keyset no longer matches this device's Keystore (${describe(e)}); recreating it")
-            context.deleteSharedPreferences(name)
-            try {
-                create(context, name)
-            } catch (retry: Throwable) {
-                Log.w(TAG, "$name could not be recreated, falling back: ${describe(retry)}")
-                return context.getSharedPreferences(plainName, Context.MODE_PRIVATE)
-            }
-        }
-        moveIn(context, plainName, encrypted, name)
-        return encrypted
+    @VisibleForTesting
+    internal fun interface StoreOpener {
+        fun openEncrypted(appContext: Context, name: String): SharedPreferences
     }
 
-    private fun create(context: Context, name: String): SharedPreferences =
+    private val defaultOpener = StoreOpener { appContext, name ->
+        val masterKey = MasterKey.Builder(appContext)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
         EncryptedSharedPreferences.create(
-            context,
+            appContext,
             name,
-            MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+            masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
+    }
 
-    /**
-     * Moves what an earlier fallback wrote into the encrypted store, then
-     * deletes the plain file.
-     *
-     * Plain values win over encrypted ones: while the fallback was in use it
-     * was the only store being written. The plain file is deleted only after
-     * every value reads back from the encrypted store, so a failure part-way
-     * leaves it as the source of truth and the next launch tries again.
-     */
-    private fun moveIn(context: Context, plainName: String, encrypted: SharedPreferences, name: String) {
-        val entries = context.getSharedPreferences(plainName, Context.MODE_PRIVATE).all
+    @Synchronized
+    fun open(context: Context, name: String, plainName: String? = null): SharedPreferences =
+        openWithOpener(context, name, plainName, defaultOpener)
+
+    @VisibleForTesting
+    @Synchronized
+    internal fun openWithOpener(
+        context: Context,
+        name: String,
+        plainName: String? = null,
+        opener: StoreOpener,
+    ): SharedPreferences =
+        opened.getOrPut(name) {
+            val appContext = context.applicationContext
+            resolve(appContext, name, plainName, opener)
+        }
+
+    @VisibleForTesting
+    @Synchronized
+    internal fun resetForTest() {
+        opened.clear()
+    }
+
+    private fun resolve(
+        appContext: Context,
+        name: String,
+        plainName: String?,
+        opener: StoreOpener,
+    ): SharedPreferences {
+        return try {
+            val encrypted = opener.openEncrypted(appContext, name)
+            if (!plainName.isNullOrBlank()) {
+                migratePlainToEncrypted(appContext, plainName, encrypted)
+            }
+            encrypted
+        } catch (t: Throwable) {
+            Log.w(TAG, "EncryptedSharedPreferences unavailable for $name; falling back to plain prefs", t)
+            val fallbackName = plainName?.takeIf { it.isNotBlank() } ?: "${name}_plain"
+            appContext.getSharedPreferences(fallbackName, Context.MODE_PRIVATE)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun migratePlainToEncrypted(
+        appContext: Context,
+        plainName: String,
+        encrypted: SharedPreferences,
+    ) {
+        val plain = runCatching {
+            appContext.getSharedPreferences(plainName, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+
+        val entries = runCatching { plain.all }.getOrNull().orEmpty()
         if (entries.isEmpty()) return
-        val edit = encrypted.edit()
+
+        val editor = encrypted.edit()
+        var copiedAny = false
         for ((key, value) in entries) {
             when (value) {
-                is String -> edit.putString(key, value)
-                is Boolean -> edit.putBoolean(key, value)
-                is Int -> edit.putInt(key, value)
-                is Long -> edit.putLong(key, value)
-                is Float -> edit.putFloat(key, value)
-                is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
+                is String -> {
+                    editor.putString(key, value)
+                    copiedAny = true
+                }
+                is Boolean -> {
+                    editor.putBoolean(key, value)
+                    copiedAny = true
+                }
+                is Int -> {
+                    editor.putInt(key, value)
+                    copiedAny = true
+                }
+                is Long -> {
+                    editor.putLong(key, value)
+                    copiedAny = true
+                }
+                is Float -> {
+                    editor.putFloat(key, value)
+                    copiedAny = true
+                }
+                is Set<*> -> {
+                    editor.putStringSet(key, HashSet(value.filterIsInstance<String>()))
+                    copiedAny = true
+                }
             }
         }
-        if (!edit.commit()) {
-            Log.w(TAG, "could not write $plainName into $name; keeping the plain copy")
-            return
+        if (copiedAny && editor.commit()) {
+            plain.edit().clear().commit()
+            runCatching { appContext.deleteSharedPreferences(plainName) }
         }
-        val stored = encrypted.all
-        val unmatched = entries.keys.filter { stored[it] != entries[it] }
-        if (unmatched.isNotEmpty()) {
-            Log.w(TAG, "${unmatched.size} of ${entries.size} entries from $plainName did not read back; keeping the plain copy")
-            return
-        }
-        context.deleteSharedPreferences(plainName)
-        Log.d(TAG, "moved ${entries.size} entries from $plainName into $name")
     }
-
-    /**
-     * Whether [e] says the stored keyset failed verification, which no retry
-     * can change, as opposed to a Keystore that is merely unavailable.
-     */
-    private fun isUnverifiable(e: Throwable): Boolean = causes(e).any {
-        it is javax.crypto.AEADBadTagException ||
-            it.javaClass.name.endsWith("InvalidProtocolBufferException") ||
-            // android.security.KeyStoreException is API 33+; matched by name so older devices never load it.
-            (it.javaClass.name == "android.security.KeyStoreException" &&
-                it.message.orEmpty().contains("VERIFICATION_FAILED", ignoreCase = true))
-    }
-
-    private fun describe(e: Throwable): String =
-        causes(e).joinToString(" <- ") { "${it.javaClass.name}: ${it.message}" }
-
-    private fun causes(e: Throwable): List<Throwable> =
-        generateSequence(e) { it.cause?.takeIf { cause -> cause !== it } }.take(8).toList()
 }

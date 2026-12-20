@@ -53,6 +53,9 @@ class HighPrecisionResampler {
     // Fractional read position in input frames relative to current block start
     private var fracPos: Double = 0.0
 
+    // Opaque native Rust 128-tap NEON resampler handle (0L when using Kotlin fallback)
+    private var nativeHandle: Long = 0L
+
     // Scratch buffer combining history + current input frames
     private var workBuffer = FloatArray((TAPS + AudioBlock.DEFAULT_CAPACITY_FRAMES) * AudioBlock.DEFAULT_CHANNELS)
 
@@ -64,6 +67,15 @@ class HighPrecisionResampler {
         outputSampleRate = outRate
         channelCount = channels.coerceIn(1, PrecisionAudioSink.MAX_CHANNELS)
 
+        if (RustDspBridge.isLoaded) {
+            if (nativeHandle == 0L) {
+                nativeHandle = RustDspBridge.createResampler()
+            }
+            if (nativeHandle != 0L) {
+                RustDspBridge.configureResampler(nativeHandle, inRate, outRate, channelCount)
+            }
+        }
+
         if (chChanged || history.size < TAPS * channelCount) {
             history = FloatArray(TAPS * channelCount)
             workBuffer = FloatArray((TAPS + AudioBlock.DEFAULT_CAPACITY_FRAMES * 2) * channelCount)
@@ -72,7 +84,7 @@ class HighPrecisionResampler {
             resetState()
         }
 
-        if (inRate > 0 && outRate > 0 && inRate != outRate) {
+        if (inRate > 0 && outRate > 0 && inRate != outRate && nativeHandle == 0L) {
             val cutoffRatio = min(1.0, outRate.toDouble() / inRate.toDouble()) * PASSBAND_RATIO
             if (cutoffRatio != tableBuiltForRatio) {
                 buildPolyphaseTable(cutoffRatio)
@@ -99,6 +111,21 @@ class HighPrecisionResampler {
             return inFrames
         }
 
+        val handle = nativeHandle
+        if (handle != 0L && RustDspBridge.isLoaded) {
+            val written = RustDspBridge.processResampler(
+                handle = handle,
+                input = input.samples,
+                inFrames = inFrames,
+                output = output.samples,
+                maxOutFrames = output.capacityFrames,
+            )
+            if (written >= 0) {
+                output.setFrameCount(written)
+                return written
+            }
+        }
+
         val requiredWorkSamples = (TAPS + inFrames) * ch
         if (workBuffer.size < requiredWorkSamples) {
             workBuffer = FloatArray(requiredWorkSamples + 1024 * ch)
@@ -121,7 +148,7 @@ class HighPrecisionResampler {
         System.arraycopy(input.samples, 0, workBuffer, historySamples, inFrames * ch)
 
         val step = inputSampleRate.toDouble() / outputSampleRate.toDouble()
-        val maxAvailablePos = inFrames.toDouble() - HALF_TAPS.toDouble()
+        val maxAvailablePos = inFrames.toDouble()
         val outSamples = output.samples
         val outCapacityFrames = output.capacityFrames
         var outFrame = 0
@@ -139,7 +166,7 @@ class HighPrecisionResampler {
 
             val tableOffset0 = phaseIndex * TAPS
             val tableOffset1 = (phaseIndex + 1) * TAPS
-            val firstTapFrame = baseFrame - HALF_TAPS + 1
+            val firstTapFrame = (baseFrame - HALF_TAPS + 1).coerceIn(0, inFrames)
 
             val outBase = outFrame * ch
             for (c in 0 until ch) {
@@ -172,10 +199,17 @@ class HighPrecisionResampler {
     }
 
     fun flush() {
+        val handle = nativeHandle
+        if (handle != 0L) RustDspBridge.flushResampler(handle)
         resetState()
     }
 
     fun reset() {
+        val handle = nativeHandle
+        if (handle != 0L) {
+            RustDspBridge.destroyResampler(handle)
+            nativeHandle = 0L
+        }
         resetState()
         inputSampleRate = 0
         outputSampleRate = 0

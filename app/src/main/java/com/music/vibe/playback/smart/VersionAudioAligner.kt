@@ -304,6 +304,10 @@ object VersionAudioAligner {
         hopMs: Double = HOP_MS,
         winMs: Double = WIN_MS,
     ): FloatArray {
+        com.music.vibe.playback.audio.RustDspBridge
+            .computeEnergyEnvelope(samples, sampleRate, hopMs, winMs)
+            ?.let { return it }
+
         val hopSamples = max(1, (sampleRate * (hopMs / 1000.0)).toInt())
         val winSamples = max(hopSamples, (sampleRate * (winMs / 1000.0)).toInt())
         val numFrames = max(0, (samples.size - winSamples) / hopSamples)
@@ -351,6 +355,17 @@ object VersionAudioAligner {
         maxLagSec: Double = MAX_LAG_SECONDS,
     ): Correlation {
         if (sourceEnv.isEmpty() || targetEnv.isEmpty()) return Correlation(0, 0.0, 0, 0)
+
+        com.music.vibe.playback.audio.RustDspBridge
+            .crossCorrelate(sourceEnv, targetEnv, hopMs, maxLagSec)
+            ?.let { packed ->
+                return Correlation(
+                    lagFrames = packed[0].toInt(),
+                    confidence = packed[1],
+                    floor = packed[2].toInt(),
+                    ceiling = packed[3].toInt(),
+                )
+            }
 
         val maxLagFrames = (maxLagSec * 1000.0 / hopMs).toInt()
         val minOverlapFrames = (3.0 * 1000.0 / hopMs).toInt() // At least 3 seconds overlap

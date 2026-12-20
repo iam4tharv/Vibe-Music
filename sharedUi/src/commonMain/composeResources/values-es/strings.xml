@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">analizada</string>
     <string name="analysis_in_progress">analizando…</string>
     <string name="analysis_refining">analizada, ajustando…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">Busca las canciones de tu carpeta de Música local.</string>
     <string name="search_library_hint">Canciones, artistas y álbumes</string>
     <string name="search_library_no_results">Nada en Música local coincide con “%1$s”.</string>
+    <string name="podcast_episodes_empty">No hay episodios en este canal.</string>
+    <string name="podcast_episodes_loading">Cargando episodios…</string>
+    <string name="podcasts">Pódcasts</string>
+    <string name="podcasts_empty">Aún no hay pódcasts. Sigue un programa en YouTube Music y aparecerá aquí.</string>
+    <string name="search_podcasts">Buscar pódcasts</string>
+    <string name="your_best_part">Tu mejor parte</string>
+    <string name="your_shows">Tus programas</string>
 </resources>

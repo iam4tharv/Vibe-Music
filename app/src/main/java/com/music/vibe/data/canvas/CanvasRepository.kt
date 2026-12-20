@@ -2,6 +2,7 @@ package com.music.vibe.data.canvas
 
 import com.music.vibe.data.DebugLog as Log
 import com.music.vibe.data.model.Song
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import com.music.vibe.data.settings.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -72,6 +73,7 @@ object CanvasRepository {
      * ([NowPlayingScreen], which checks [AppSettings.canvasOverCellular]).
      */
     suspend fun canvasFor(song: Song): CanvasArtwork? {
+        if (song.isPodcastOrAudiobook) return null
         // Only skip when there is no catalogue identity to search on.
         if (song.videoId.isBlank() && (song.localUri != null || song.localPath != null)) return null
 
@@ -114,6 +116,7 @@ object CanvasRepository {
      * through the settling delay again to arrive back at the same clip.
      */
     fun cached(song: Song): CanvasArtwork? {
+        if (song.isPodcastOrAudiobook) return null
         val key = cacheKey(
             base = "song|${song.videoId}",
             spotifyFirst = AppSettings.prioritizeSpotifyCanvas.value,

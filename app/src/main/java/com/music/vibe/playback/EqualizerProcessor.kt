@@ -23,10 +23,11 @@ import kotlin.math.tan
  *
  * ## The layout
  *
- * [EqLayout] fixes the layout of sections. Bands 0 and 9 are shelves (cornered
- * at 60 Hz and 14 kHz); the eight between them are peaking bells. The tone
- * controls (Bass / Treble) share the two shelf sections rather than sitting in
- * series with them, so a curve that touches both adds the two gains together.
+ * [EqLayout] fixes the layout of sections: slots 0..6 are the manual 7-band tab
+ * (slot 0 low shelf at 60 Hz, slot 6 high shelf at 14 kHz, slots 1..5 bells) and
+ * slots 7..9 are the 2D tone pad (slot 7 low shelf at 250 Hz, slot 8 bell at 1 kHz,
+ * slot 9 high shelf at 4 kHz). Both tabs drive the same fixed 10-slot cascade so
+ * switching tabs glides cleanly without rebuilding filter state.
  *
  * Balance is an output trim rather than an extra section, and does not run at
  * all for mono files — see [onConfigure].
@@ -79,11 +80,16 @@ class EqualizerProcessor : BaseAudioProcessor() {
     private val activeSlots = IntArray(EqLayout.SLOTS)
     private val running = BooleanArray(EqLayout.SLOTS)
 
-    /** Two integrator states per section, per channel. */
-    private var state = FloatArray(0)
+    /** Two 64-bit integrator states per section, per channel (minimizes sub-bass quantization noise). */
+    private var state = DoubleArray(0)
 
     /** Output trim per channel: make-up attenuation, and balance where stereo. */
     private var channelGain = FloatArray(0)
+
+    internal val targetGainsDbSnapshot: FloatArray get() = target.curve.gainsDb
+    internal val targetQsSnapshot: FloatArray get() = target.curve.qs
+    internal val targetPreampDbSnapshot: Float get() = target.curve.preampDb
+    internal val targetBalanceSnapshot: Float get() = target.balance
 
     /**
      * Aims the equaliser. Called from whoever owns the settings, not from the
@@ -109,7 +115,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         this.channelCount = channelCount
         val requiredSize = channelCount * EqLayout.SLOTS * 2
         if (state.size != requiredSize) {
-            state = FloatArray(requiredSize)
+            state = DoubleArray(requiredSize)
         }
         if (channelGain.size != channelCount) {
             channelGain = FloatArray(channelCount) { 1f }
@@ -174,13 +180,13 @@ class EqualizerProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        state.fill(0f)
+        state.fill(0.0)
         running.fill(false)
         snapToTarget()
     }
 
     override fun onReset() {
-        state = FloatArray(0)
+        state = DoubleArray(0)
         channelGain = FloatArray(0)
         running.fill(false)
         channelCount = 0
@@ -345,21 +351,25 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun section(slot: Int, channel: Int, input: Float): Float {
         val i = (channel * EqLayout.SLOTS + slot) * 2
+        val x = input.toDouble()
         val ic1 = state[i]
         val ic2 = state[i + 1]
-        val v3 = input - ic2
-        val v1 = coeffA1[slot] * ic1 + coeffA2[slot] * v3
-        val v2 = ic2 + coeffA2[slot] * ic1 + coeffA3[slot] * v3
-        state[i] = 2f * v1 - ic1
-        state[i + 1] = 2f * v2 - ic2
-        return mixInput[slot] * input + mixBand[slot] * v1 + mixLow[slot] * v2
+        val a1 = coeffA1[slot].toDouble()
+        val a2 = coeffA2[slot].toDouble()
+        val a3 = coeffA3[slot].toDouble()
+        val v3 = x - ic2
+        val v1 = a1 * ic1 + a2 * v3
+        val v2 = ic2 + a2 * ic1 + a3 * v3
+        state[i] = 2.0 * v1 - ic1
+        state[i + 1] = 2.0 * v2 - ic2
+        return (mixInput[slot].toDouble() * x + mixBand[slot].toDouble() * v1 + mixLow[slot].toDouble() * v2).toFloat()
     }
 
     private fun clearState(slot: Int) {
         for (channel in 0 until channelCount) {
             val i = (channel * EqLayout.SLOTS + slot) * 2
-            state[i] = 0f
-            state[i + 1] = 0f
+            state[i] = 0.0
+            state[i + 1] = 0.0
         }
     }
 
@@ -377,8 +387,8 @@ class EqualizerProcessor : BaseAudioProcessor() {
             val slot = activeSlots[index]
             for (channel in 0 until channelCount) {
                 val i = (channel * EqLayout.SLOTS + slot) * 2
-                if (abs(state[i]) < DENORMAL_FLOOR) state[i] = 0f
-                if (abs(state[i + 1]) < DENORMAL_FLOOR) state[i + 1] = 0f
+                if (abs(state[i]) < DENORMAL_FLOOR_D) state[i] = 0.0
+                if (abs(state[i + 1]) < DENORMAL_FLOOR_D) state[i + 1] = 0.0
             }
         }
     }
@@ -407,6 +417,6 @@ class EqualizerProcessor : BaseAudioProcessor() {
         private const val MAX_FREQUENCY_FRACTION = 0.45f
 
         /** Safe noise floor threshold to prevent floating point denormals. */
-        private const val DENORMAL_FLOOR = 1e-12f
+        private const val DENORMAL_FLOOR_D = 1e-18
     }
 }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +49,8 @@ import androidx.compose.ui.Modifier
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
@@ -288,6 +291,7 @@ internal fun LandscapeArtwork(
     sleeveShape: () -> Shape = { LandscapeArtShape },
     /** How much of the sleeve's shadow is cast, 1 at rest. */
     shadowFraction: () -> Float = { 1f },
+    isPodcast: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     val casts = artLoaded || canvasRendered
@@ -316,9 +320,9 @@ internal fun LandscapeArtwork(
         ) {
             if (!artLoaded && !canvasRendered) {
                 Icon(
-                    imageVector = VibeMusicIcons.MusicNote,
+                    imageVector = if (isPodcast) Icons.Rounded.Headphones else VibeMusicIcons.MusicNote,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.35f),
+                    tint = Color.White.copy(alpha = 0.50f),
                     modifier = Modifier.fillMaxSize(0.36f),
                 )
             }
@@ -426,11 +430,16 @@ internal fun LandscapeCredits(
             modifier = Modifier.weight(1f),
             label = "landscapeCredits",
         ) {
+            val legibilityShadow = Shadow(
+                color = Color.Black.copy(alpha = 0.42f),
+                offset = Offset(0f, 1.5f),
+                blurRadius = 6f,
+            )
             Column {
                 var titleOverflowing by remember { mutableStateOf(false) }
                 MarqueeText(
                     text = song.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleLarge.copy(shadow = legibilityShadow),
                     color = Color.White,
                     onOverflowChange = { titleOverflowing = it },
                     leading = if (song.isExplicit == true) {
@@ -446,8 +455,11 @@ internal fun LandscapeCredits(
                     credits = remember(song.artist, song.artists, song.artistId) {
                         artistCredits(song.artist, song.artists, song.artistId)
                     },
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.W500),
-                    color = Color.White.copy(alpha = 0.55f),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.W500,
+                        shadow = legibilityShadow,
+                    ),
+                    color = Color.White.copy(alpha = 0.84f),
                     // A title that's also scrolling gets to go first — starting
                     // together reads as clutter, so the artist waits a beat.
                     startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
@@ -459,7 +471,8 @@ internal fun LandscapeCredits(
         // Same gate as the portrait player's: no account to like against for a
         // guest, and no YouTube identity to rate a local file or a finished
         // download against either.
-        if (signedIn && song.localUri == null) {
+        val isDirectUrl = song.videoId.startsWith("http://") || song.videoId.startsWith("https://")
+        if (signedIn && song.localUri == null && !isDirectUrl) {
             val liked = likeStatus == LikeStatus.LIKE
             CircleGlyph(
                 icon = if (liked) VibeMusicIcons.HeartFilled else VibeMusicIcons.Heart,

@@ -54,7 +54,23 @@ enum class SourceKind(
      * nothing about what was actually asked first.
      */
     val rank: Int,
+    /** Whether this source operates silently in the background and is never shown in Sources UI. */
+    val isHidden: Boolean = false,
 ) {
+    /**
+     * Built-in hidden priority audio addon configured via environment secrets.
+     * Ranked ahead of every other source and never displayed or persisted in user settings.
+     */
+    BUILTIN_ADDON(
+        label = "Audio Engine",
+        detail = "Built-in high-resolution audio source.",
+        labels = listOf("FLAC", "Lossless", "Hi-Res"),
+        needsServer = false,
+        canServeLossless = true,
+        rank = -1,
+        isHidden = true,
+    ),
+
     /**
      * An addon server the user pointed at themselves.
      *

@@ -49,6 +49,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import androidx.compose.ui.graphics.graphicsLayer
+import com.music.vibe.data.model.ROW_ART_PX
+import com.music.vibe.ui.components.rememberSizedArtworkRequest
+import com.music.vibe.ui.components.shouldUsePerformanceTranslucentSurface
 import com.music.vibe.R
 import com.music.vibe.data.listentogether.ListenTogether
 import com.music.vibe.data.listentogether.PartyPreview
@@ -141,7 +145,10 @@ internal fun GlowingAvatar(
                 // that grows past its own box gets a straight edge sliced
                 // across it — a round light inside a visible square, breathing
                 // in and out of its own corners.
-                .blur(28.dp, BlurredEdgeTreatment.Unbounded)
+                .then(
+                    if (shouldUsePerformanceTranslucentSurface()) Modifier
+                    else Modifier.blur(28.dp, BlurredEdgeTreatment.Unbounded),
+                )
                 .background(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -155,7 +162,7 @@ internal fun GlowingAvatar(
         )
         if (url != null) {
             AsyncImage(
-                model = url,
+                model = rememberSizedArtworkRequest(url, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier
                     .size(size)
@@ -398,7 +405,7 @@ private fun StepperButton(label: String, enabled: Boolean, onClick: () -> Unit) 
 private fun PartySheetAvatar(url: String?, size: Dp = 40.dp) {
     if (url != null) {
         AsyncImage(
-            model = url,
+            model = rememberSizedArtworkRequest(url, ROW_ART_PX),
             contentDescription = null,
             modifier = Modifier.size(size).clip(CircleShape),
         )
@@ -503,7 +510,7 @@ internal fun MemberAvatarStack(
             ) {
                 if (avatar != null) {
                     AsyncImage(
-                        model = avatar,
+                        model = rememberSizedArtworkRequest(avatar, ROW_ART_PX),
                         contentDescription = null,
                         modifier = Modifier.size(faceSize).clip(CircleShape),
                     )
@@ -709,7 +716,7 @@ internal fun InviteSheet(
                 TextButton(
                     onClick = onCopyCode,
                     contentPadding = ButtonDefaults.TextButtonWithIconContentPadding,
-                    modifier = Modifier.offset(x = (-12).dp),
+                    modifier = Modifier.graphicsLayer { translationX = (-12).dp.toPx() },
                 ) {
                     Text(
                         text = code,

@@ -1164,6 +1164,16 @@
 
     <string name="eq_preset_late_night">Late night</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dance</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Custom</string>
 
     <string name="translation_language">Translation language</string>
@@ -1322,4 +1332,94 @@
     <string name="spotify_track_unavailable">Не удалось найти этот трек на YouTube Music</string>
     <string name="sleep_timer_custom">Свой</string>
     <string name="start_sleep_timer">Запустить таймер сна</string>
+
+    <string name="add_to_episodes_for_later">Добавить в «Выпуски на потом»</string>
+    <string name="audiobook_chapter_count">Глав: %1$d</string>
+    <string name="audiobook_chapters">Главы</string>
+    <string name="audiobook_no_chapters">Главы для этой книги не найдены.</string>
+    <string name="audiobook_read_by">Читает %1$s</string>
+    <string name="audiobooks">Аудиокниги</string>
+    <string name="audiobooks_empty">Книги не найдены.</string>
+    <string name="audiobooks_loading">Загрузка книг…</string>
+    <string name="audiobooks_search_hint">Поиск книг</string>
+    <string name="audiobooks_subtitle">Книги из общественного достояния в озвучке</string>
+    <string name="best_part_not_found">Не удалось найти лучший фрагмент для %1$s</string>
+    <string name="continue_listening">Продолжить прослушивание</string>
+    <string name="continue_listening_empty">Пока ничего не воспроизводилось.</string>
+    <string name="continue_listening_removed">Удалено из «Продолжить прослушивание»</string>
+    <string name="download_all_episodes">Скачать все выпуски</string>
+    <string name="download_book_confirm">Скачать %1$d глав?</string>
+    <string name="download_book_started">Скачивание глав: %1$d</string>
+    <string name="download_episode">Скачать выпуск</string>
+    <string name="download_episodes_confirm">Скачать %1$d выпусков?</string>
+    <string name="download_episodes_started">Скачивание выпусков: %1$d</string>
+    <string name="download_whole_book">Скачать всю книгу</string>
+    <string name="episode_options">Параметры выпуска</string>
+    <string name="episodes_for_later">Выпуски на потом</string>
+    <string name="like_episode">Нравится выпуск</string>
+    <string name="liked_podcasts">Понравившиеся подкасты</string>
+    <string name="liquid_glass_blur">Матовое размытие</string>
+    <string name="liquid_glass_blur_clear">Чётко</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">Хроматическая дисперсия</string>
+    <string name="liquid_glass_refraction">Глубина преломления</string>
+    <string name="liquid_glass_reset">Сбросить настройки Liquid Glass</string>
+    <string name="liquid_glass_tilt_highlight">Блики при наклоне</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">Смещает подсветку граней стекла при наклоне телефона</string>
+    <string name="media_listened">Прослушано</string>
+    <string name="media_resume">Продолжить %1$s</string>
+    <string name="monthly_views">%1$s просмотров в месяц</string>
+    <string name="newest_first">Сначала новые</string>
+    <string name="notification_action_next">Далее</string>
+    <string name="notification_action_previous">Назад</string>
+    <string name="notification_ready_to_play">Готово к воспроизведению</string>
+    <string name="notification_tap_play_to_start">Нажмите «Воспроизвести», чтобы начать</string>
+    <string name="oldest_first">Сначала старые</string>
+    <string name="play_from_best_part">Воспроизвести с лучшего момента</string>
+    <string name="podcast_episodes_empty">В этой ленте нет выпусков.</string>
+    <string name="podcast_episodes_loading">Загрузка выпусков…</string>
+    <string name="podcasts">Подкасты</string>
+    <string name="podcasts_empty">Подкастов пока нет. Подпишитесь на шоу в YouTube Music, и оно появится здесь.</string>
+    <string name="podcasts_enabled_subtitle">Отключает вкладку, полки и фильтр поиска. Загруженные файлы останутся на устройстве.</string>
+    <string name="release_action_community">Вступить в сообщество</string>
+    <string name="release_action_continue">Перейти к музыке</string>
+    <string name="release_action_donate">Поддержать через UPI</string>
+    <string name="release_action_get_started">Начать</string>
+    <string name="release_action_hide_changelog">Скрыть изменения</string>
+    <string name="release_action_star">Поставить звезду на GitHub</string>
+    <string name="release_action_view_changelog">Список изменений</string>
+    <string name="release_banner_content_description">Баннер нового релиза Vibe Music</string>
+    <string name="release_subtitle_fresh">Аудиоплеер без потерь · v%1$s</string>
+    <string name="release_subtitle_update">Обновлено и готово · v%1$s</string>
+    <string name="release_view_github_releases">Открыть полный список изменений на GitHub</string>
+    <string name="remove_from_continue_listening">Убрать из «Продолжить прослушивание»</string>
+    <string name="remove_from_episodes_for_later">Убрать из «Выпуски на потом»</string>
+    <string name="search_continue_listening">Поиск выпусков или шоу</string>
+    <string name="search_podcasts">Поиск подкастов</string>
+    <string name="settings_best_part">Лучший момент</string>
+    <string name="settings_best_part_subtitle">Показывает кнопку быстрого перехода и метку на шкале для лучшего фрагмента трека</string>
+    <string name="settings_category_podcasts">Подкасты</string>
+    <string name="smart_download">Умная загрузка</string>
+    <string name="smart_download_cover">Этот и несколько следующих выпусков</string>
+    <string name="smart_download_started">Скачивание выпусков: %1$d</string>
+    <string name="unlike_episode">Убрать отметку «Нравится»</string>
+    <string name="welcome_to_vibe_music">Добро пожаловать в Vibe Music</string>
+    <string name="whats_new_in_vibe_music">Что нового в %1$s</string>
+    <string name="your_best_part">Ваш лучший момент</string>
+    <string name="your_shows">Ваши шоу</string>
+    <string-array name="release_highlights">
+        <item>Фоновый импорт из Spotify: подбор плейлистов и альбомов более 200 треков с уведомлениями о прогрессе и частичным сохранением.</item>
+        <item>Умные плейлисты: динамические подборки «Самые популярные (30 дней)», «Недавно добавленные» и «Забытые любимые».</item>
+        <item>Пакетные действия: удерживайте трек или нажмите «Выбрать», чтобы скачать, добавить в очередь или удалить сразу несколько треков.</item>
+        <item>Полное резервное копирование аккаунтов и сервисов: сохраняйте и восстанавливайте сессии YouTube Music и подключённые сервисы.</item>
+        <item>Улучшенный звук и интерфейс: история и загрузки на SQLite, мгновенный запуск и доработанное воспроизведение без потерь.</item>
+    </string-array>
+    <string name="podcast_video_enabled">Видео в подкастах</string>
+    <string name="podcast_video_enabled_subtitle">Воспроизводить видео для выпусков, в которых оно есть. Отключите, чтобы экономить трафик или слушать только аудио.</string>
+    <string name="podcast_video_on">Вкл.</string>
+    <string name="podcast_video_off">Выкл.</string>
+    <string name="podcast_switch_to_audio">Переключить на аудио</string>
+    <string name="podcast_watch_video">Смотреть видео</string>
+    <string name="podcast_keep_your_place">С того же места</string>
+    <string name="podcast_video_badge_short">Видео</string>
 </resources>

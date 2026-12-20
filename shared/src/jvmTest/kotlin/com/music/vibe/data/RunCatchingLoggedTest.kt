@@ -77,4 +77,39 @@ class RunCatchingLoggedTest {
         val listDecoded = SongJsonCodec.decodeList(listEncoded)
         assertEquals(listOf(original), listDecoded)
     }
+
+    @Test
+    fun `TrackLog timestamp formatters are thread-safe under concurrent access`() {
+        val sampleEpoch = 1_732_867_200_123L
+        val zone = java.time.ZoneId.of("UTC")
+        val results = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val threads = (1..16).map {
+            Thread {
+                repeat(100) {
+                    results.add(TrackLog.formatClock(sampleEpoch, zone))
+                    results.add(TrackLog.formatDumpTimestamp(sampleEpoch, zone))
+                }
+            }
+        }
+        threads.forEach(Thread::start)
+        threads.forEach(Thread::join)
+
+        assertEquals(3200, results.size)
+        assertTrue(results.all { it == "08:00:00.123" || it == "2024-11-29 08:00:00.123" })
+    }
+
+    @Test
+    fun `DiscordWebSocket handles null READY payload without NPE and closes non-blockingly`() {
+        val socket = com.my.kizzy.gateway.DiscordWebSocket(token = "test_token")
+        val malformedReady = com.my.kizzy.gateway.entities.Payload(
+            op = com.my.kizzy.gateway.entities.op.OpCode.DISPATCH,
+            t = "READY",
+            d = null,
+        )
+        with(socket) {
+            malformedReady.handleDispatch()
+        }
+        assertTrue(!socket.isWebSocketConnected())
+        socket.close()
+    }
 }

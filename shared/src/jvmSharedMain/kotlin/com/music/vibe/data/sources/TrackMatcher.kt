@@ -1,6 +1,7 @@
 package com.music.vibe.data.sources
 
 import com.music.vibe.data.model.Song
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import kotlin.math.abs
 import java.text.Normalizer
 import java.util.Locale
@@ -38,6 +39,20 @@ import java.util.Locale
  * required when both sides name one, and a runtime far from the one asked for
  * rules a candidate out however well its title reads.
  */
+/**
+ * Optional native accelerator hooks for track matching and Hepburn kana transliteration.
+ * Callers keep pure-Kotlin matching as fallback whenever no hook is installed.
+ */
+object MatcherNativeHooks {
+    sealed interface ScoreResult {
+        data class Handled(val score: Int?) : ScoreResult
+        data object Fallback : ScoreResult
+    }
+
+    @Volatile var romajiOf: ((text: String) -> String?)? = null
+    @Volatile var scoreCandidate: ((candidate: Song, target: TrackMatcher.Target) -> ScoreResult)? = null
+}
+
 object TrackMatcher {
 
     /** The recording being looked for, as much of it as the queue knows. */
@@ -52,6 +67,8 @@ object TrackMatcher {
         val isExplicit: Boolean? = null,
         /** Music-video timing includes visual intros/outros that catalogue audio omits. */
         val isVideo: Boolean = false,
+        /** Podcast episodes and audiobooks must never be upgraded or substituted via music catalogues. */
+        val isPodcast: Boolean = false,
     )
 
     fun targetOf(song: Song) = Target(
@@ -61,6 +78,7 @@ object TrackMatcher {
         song.albumName,
         song.isExplicit,
         song.isVideo,
+        song.isPodcastOrAudiobook,
     )
 
     // ── Asking ──────────────────────────────────────────────────────────────
@@ -203,6 +221,9 @@ object TrackMatcher {
      * track — still plays what the user asked for.
      */
     fun score(candidate: Song, target: Target): Int? {
+        MatcherNativeHooks.scoreCandidate?.invoke(candidate, target)?.let { res ->
+            if (res is MatcherNativeHooks.ScoreResult.Handled) return res.score
+        }
         val wanted = parseTitle(target.title, target.artist)
         val got = parseTitle(candidate.title, candidate.artist)
         if (wanted.core.isBlank() || got.core.isBlank()) return null
@@ -564,6 +585,7 @@ object TrackMatcher {
      * reading) nor English loans (ドア reads "doa", not "door").
      */
     fun romajiOf(text: String): String {
+        MatcherNativeHooks.romajiOf?.invoke(text)?.let { return it }
         val out = StringBuilder()
         var i = 0
         var geminate = false

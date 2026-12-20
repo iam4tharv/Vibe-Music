@@ -140,14 +140,15 @@ object SpotifyImporter {
             // The embed page stops at its first 100 tracks. The web player's
             // own query, with the anonymous token the embed hands out, pages
             // through the rest; if it refuses, the 100 already read stand.
-            if (tracks.size >= EMBED_TRACK_LIMIT && parsed.third != null) {
+            val token = parsed.third
+            if (tracks.size >= EMBED_TRACK_LIMIT && token != null) {
                 val extra = when (target.type) {
                     SpotifyImportType.PLAYLIST ->
-                        runCatching { fetchRemainingTracks(target.id, parsed.third!!, tracks.size) }.getOrNull()
+                        runCatching { fetchRemainingTracks(target.id, token, tracks.size) }.getOrNull()
                     SpotifyImportType.ALBUM ->
                         runCatching {
                             val fallbackArtist = tracks.firstOrNull()?.artist.orEmpty()
-                            fetchRemainingAlbumTracks(target.id, parsed.third!!, tracks.size, fallbackArtist, parsed.first)
+                            fetchRemainingAlbumTracks(target.id, token, tracks.size, fallbackArtist, parsed.first)
                         }.getOrNull()
                 }
                 if (extra != null) {

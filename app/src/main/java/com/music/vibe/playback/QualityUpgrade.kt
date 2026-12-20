@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Log
 import com.music.vibe.data.TrackLog
 import com.music.vibe.data.NerdStats
+import com.music.vibe.data.sources.SourceRegistry
 import com.music.vibe.data.sources.SourceResolver
 import com.music.vibe.data.sources.SourceStream
 import com.music.vibe.data.sources.StreamFormat
@@ -103,10 +104,9 @@ object QualityUpgrade {
     private val followUps = ConcurrentHashMap<String, Pending>()
     private val forced = ConcurrentHashMap<String, SourceStream>()
 
-    internal fun needsLosslessFollowUp(format: StreamFormat): Boolean =
-        SourceResolver.requestForNow() is StreamRequest.Lossless &&
-            format.isLossless != true &&
-            !format.isDolbyAtmos
+    // Automatic multi-pass follow-ups are disabled so playback never performs
+    // a second mid-song interruption. Manual "Upgrade quality" remains available.
+    internal fun needsLosslessFollowUp(format: StreamFormat): Boolean = false
 
     /**
      * Tracks whose upgraded stream is being *proved* rather than played — see
@@ -200,32 +200,31 @@ object QualityUpgrade {
         playing: StreamFormat? = null,
         servedBy: String? = null,
     ): Boolean {
-        // Not gated on the request being lossless. A source ranked above
-        // YouTube can be worth swapping to on bitrate alone — see
-        // [SourceResolver.worthSwapping] — and requiring lossless here meant a
-        // lookup that was still running got cancelled outright the moment
-        // YouTube won the race, so a 320kbps source never finished and never
-        // played. [SourceResolver.upgradeFor] applies the real quality bar.
-        if (target.title.isBlank() || target.isVideo ||
+        // Automatic post-start upgrades are strictly limited to a single in-flight
+        // cold-start lookup. If no lookup is actively running (timed out, missed,
+        // or already answered), stay cleanly on the fallback with no background retries.
+        if (inFlight == null) {
+            return false
+        }
+        if (target.title.isBlank() || target.isVideo || target.isPodcast ||
             mediaId in refused ||
             !SourceResolver.canSubstituteForYouTube()
         ) {
-            inFlight?.cancel()
+            inFlight.cancel()
             return false
         }
         pending[mediaId] = Pending(target, inFlight, playing, servedBy)
         NerdStats.onLosslessRaceStart(mediaId)
         TrackLog.d(
             TAG,
-            if (inFlight != null) {
-                "'${target.title}' started on the fallback; its lookup is still running"
-            } else {
-                "below request for '${target.title}'; will look again during playback"
-            },
+            "[ColdUpgrade] '${target.title}' started on fallback; awaiting single in-flight lookup",
             about = mediaId,
         )
         return true
     }
+
+    /** Whether [mediaId] was explicitly requested by the user via "Upgrade quality". */
+    fun isManual(mediaId: String?): Boolean = mediaId != null && mediaId in handAsked
 
     /** Whether [mediaId] is worth a second look — and hasn't already had one. */
     fun isPending(mediaId: String?) = mediaId != null && pending.containsKey(mediaId)
@@ -278,17 +277,14 @@ object QualityUpgrade {
      */
     fun couldStillUpgrade(mediaId: String, uri: Uri?): Boolean {
         if (uri == null || uri.getQueryParameter("v") == null ||
-            uri.getQueryParameter("m") == "1"
+            uri.getQueryParameter("m") == "1" ||
+            uri.getQueryParameter("p") == "1"
         ) return false
-        // Already upgraded: this *is* the better copy. Except when the listener
-        // has asked by hand, where the marker is on a *reverted* item and
-        // saying "this is the copy that was chosen" is the very thing being
-        // overruled — see [askByHand].
-        if (mediaId !in handAsked && uri.getQueryParameter(MARKER) != null) return false
+        // Automatic cache adoption / background mid-song retries are disabled;
+        // only an explicit user-triggered manual upgrade ("Upgrade quality")
+        // re-opens an already-playing track.
+        if (mediaId !in handAsked) return false
         if (mediaId in asked || mediaId in refused || pending.containsKey(mediaId)) return false
-        // Same widening as [settledForLess]: a track playing off the cache is
-        // worth a second look whenever anything outranks YouTube, not only
-        // when lossless was asked for.
         return SourceResolver.canSubstituteForYouTube()
     }
 
@@ -424,14 +420,13 @@ object QualityUpgrade {
         }
     }
 
-    suspend fun lookAgain(mediaId: String, playingDurationSec: Int?): SourceStream? {
+    suspend fun lookAgain(
+        mediaId: String,
+        playingDurationSec: Int?,
+        manual: Boolean = mediaId in handAsked,
+    ): SourceStream? {
         val waiting = pending[mediaId] ?: return null
         var found: SourceStream? = null
-        /**
-         * Whether the search got as far as an answer, as opposed to being
-         * cancelled on its way to one. The difference is the whole of what
-         * [asked] is allowed to mean.
-         */
         var answered = false
         val expectedSec = waiting.target.durationSec
         val effectiveDurationSec = effectiveTargetDuration(expectedSec, playingDurationSec)
@@ -445,23 +440,6 @@ object QualityUpgrade {
             )
         }
         return try {
-            // The lookup that was still running when the fallback won the race
-            // gets first refusal: what it returns is the stream that would
-            // have played with no seam at all had it been a few seconds
-            // quicker.
-            //
-            // It is not taken on trust, though, and the reason is the whole
-            // difference between where it was going to be used and where it is
-            // used now. The live path's match is made against a runtime
-            // *claimed* by whoever queued the track, and where nothing in the
-            // results agrees with that runtime, [SourceResolver.preferred]
-            // lets the title and artist decide alone — correctly, for picking
-            // what to play from the start. Cutting into a track already
-            // playing is a stricter question, and it gets the stricter test
-            // that [SourceResolver.upgradeFor] applies to its own candidates,
-            // against the length the decoder is reporting. Measured here, the
-            // difference was a 189-second cut swapped into a 163-second song,
-            // which played for five seconds of silence and was then put back.
             waiting.inFlight?.let { lookup ->
                 val late = runCatching { lookup.await() }.getOrNull()
                 if (late != null &&
@@ -469,37 +447,39 @@ object QualityUpgrade {
                     SourceResolver.sameRecordingAs(late.durationSec, effectiveDurationSec)
                 ) {
                     found = late
-                    if (needsLosslessFollowUp(late.format)) {
-                        followUps[mediaId] = waiting.copy(
-                            target = waiting.target.copy(durationSec = effectiveDurationSec),
-                            inFlight = null,
-                            playing = late.format,
-                            servedBy = late.sourceConfigId,
-                        )
-                    }
                     answered = true
+                    TrackLog.d(
+                        TAG,
+                        "[ColdUpgrade] in-flight handoff succeeded for $mediaId (${late.format.summary})",
+                        about = mediaId,
+                    )
                     return late
                 }
             }
-            // It finished with nothing better, so the question gets asked
-            // again from scratch — this time waiting on every module, which is
-            // what the live path could not afford to do. The source already
-            // serving the track is left out — see [SourceResolver.upgradeFor].
+            if (!manual) {
+                answered = true
+                TrackLog.d(
+                    TAG,
+                    "[ColdUpgrade] in-flight lookup missed or timed out for $mediaId; staying on fallback",
+                    about = mediaId,
+                )
+                return null
+            }
+            // Explicit manual "Upgrade quality": run full unlimited search across sources.
+            TrackLog.d(TAG, "[ManualUpgrade] running full source search for $mediaId", about = mediaId)
             SourceResolver.upgradeFor(
                 waiting.target.copy(durationSec = effectiveDurationSec),
                 playing = waiting.playing,
                 servedBy = waiting.servedBy,
             ).also {
                 found = it
-                if (it != null && needsLosslessFollowUp(it.format)) {
-                    followUps[mediaId] = waiting.copy(
-                        target = waiting.target.copy(durationSec = effectiveDurationSec),
-                        inFlight = null,
-                        playing = it.format,
-                        servedBy = it.sourceConfigId,
-                    )
-                }
                 answered = true
+                TrackLog.d(
+                    TAG,
+                    if (it != null) "[ManualUpgrade] found ${it.format.summary} for $mediaId"
+                    else "[ManualUpgrade] no better stream found for $mediaId",
+                    about = mediaId,
+                )
             }
         } finally {
             if (answered) {
@@ -628,6 +608,8 @@ object QualityUpgrade {
         pending.remove(mediaId)?.inFlight?.cancel()
         followUps.remove(mediaId)?.inFlight?.cancel()
         forced.remove(mediaId)
+        val prefix = "$mediaId#"
+        forcedByTag.keys.removeIf { it.startsWith(prefix) }
         shelved.remove(mediaId)
         auditioning -= mediaId
         // A request made by hand is about the track the listener was listening
@@ -727,9 +709,21 @@ object QualityUpgrade {
 
     // ── Handing the stream to the player ────────────────────────────────────
 
-    /** Parks [stream] for [mediaId], to be picked up when the item is reopened. */
-    fun force(mediaId: String, stream: SourceStream) {
+    private val forcedByTag = ConcurrentHashMap<String, SourceStream>()
+
+    /** Parks [stream] for [mediaId], optionally scoped to upgrade [tag], to be picked up when reopened. */
+    fun force(mediaId: String, stream: SourceStream, tag: String? = null) {
         forced[mediaId] = stream
+        if (!tag.isNullOrBlank()) {
+            forcedByTag["$mediaId#$tag"] = stream
+        }
+    }
+
+    /** Clears only the stream parked for a specific upgrade [tag], keeping any prior generation intact. */
+    fun unforceTag(mediaId: String, tag: String?) {
+        if (!tag.isNullOrBlank()) {
+            forcedByTag.remove("$mediaId#$tag")
+        }
     }
 
     /**
@@ -738,11 +732,16 @@ object QualityUpgrade {
      * word rather than triggering a second interruption attempt.
      */
     fun continueAfterLossySwap(mediaId: String): Boolean {
-        val next = followUps.remove(mediaId) ?: return false
-        pending[mediaId] = next
-        asked -= mediaId
-        NerdStats.onLosslessRaceStart(mediaId)
-        return true
+        followUps.remove(mediaId)
+        return false
+    }
+
+    private fun mediaKeyIn(uri: Uri): String? = if (uri.authority == "source") {
+        val configId = uri.getQueryParameter("s")
+        val trackId = uri.getQueryParameter("t")
+        if (configId != null && trackId != null) SourceRegistry.trackKey(configId, trackId) else null
+    } else {
+        uri.getQueryParameter("v")
     }
 
     /**
@@ -753,8 +752,9 @@ object QualityUpgrade {
      * cache miss — and each of those has to arrive at the same bytes.
      */
     fun forcedStream(uri: Uri): SourceStream? {
-        if (uri.getQueryParameter(MARKER)?.startsWith(UPGRADED) != true) return null
-        return uri.getQueryParameter("v")?.let(forced::get)
+        val tag = uri.getQueryParameter(MARKER)?.takeIf { it.startsWith(UPGRADED) } ?: return null
+        val key = mediaKeyIn(uri) ?: return null
+        return forcedByTag["$key#$tag"] ?: forced[key]
     }
 
     /** The same URI, marked so Media3 rebuilds it and each upgrade gets its own cache entry. */

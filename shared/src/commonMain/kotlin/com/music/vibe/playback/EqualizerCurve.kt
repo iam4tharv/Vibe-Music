@@ -152,6 +152,17 @@ fun toneCurve(x: Int, y: Int, focused: Boolean): EqCurve {
 }
 
 /**
+ * Optional native accelerator hooks for equalizer curve and loudness math.
+ * Pure-Kotlin implementations remain the default whenever no hook is installed
+ * or when a hook returns null.
+ */
+object EqMathHooks {
+    @Volatile var preampFor: ((gainsDb: FloatArray, qs: FloatArray) -> Float?)? = null
+    @Volatile var responseCurve: ((gainsDb: FloatArray, qs: FloatArray) -> FloatArray?)? = null
+    @Volatile var blendTrimFor: ((inGain: Double, outGain: Double) -> Float?)? = null
+}
+
+/**
  * How far down the curve has to be pulled to stop it clipping.
  *
  * Taking the largest single band gain would under-read it: the bands overlap,
@@ -161,6 +172,7 @@ fun toneCurve(x: Int, y: Int, focused: Boolean): EqCurve {
  * setting, never on the audio thread.
  */
 private fun preampFor(gainsDb: FloatArray, qs: FloatArray): Float {
+    EqMathHooks.preampFor?.invoke(gainsDb, qs)?.let { return it }
     var peak = 0f
     for (point in 0 until RESPONSE_POINTS) {
         val hz = responseFrequency(point)
@@ -171,6 +183,32 @@ private fun preampFor(gainsDb: FloatArray, qs: FloatArray): Float {
         if (sum > peak) peak = sum
     }
     return -peak
+}
+
+/** Evaluates the summed dB response across all 10 slots at [RESPONSE_POINTS] log-spaced frequencies. */
+fun eqResponseCurve(gainsDb: FloatArray, qs: FloatArray): FloatArray {
+    EqMathHooks.responseCurve?.invoke(gainsDb, qs)?.takeIf { it.size == RESPONSE_POINTS }?.let { return it }
+    val out = FloatArray(RESPONSE_POINTS)
+    for (point in 0 until RESPONSE_POINTS) {
+        val hz = responseFrequency(point)
+        var sum = 0f
+        for (slot in 0 until EqLayout.SLOTS) {
+            sum += sectionGainDb(EqLayout.slots[slot], gainsDb[slot], qs[slot], hz)
+        }
+        out[point] = sum
+    }
+    return out
+}
+
+/** Equal-power crossfade blend trim `1 / sqrt(inGain + outGain)` clamped to `[0.5, 1.0]`. */
+fun blendTrimFor(inGain: Double, outGain: Double): Float {
+    EqMathHooks.blendTrimFor?.invoke(inGain, outGain)?.let { return it }
+    val sum = inGain.coerceAtLeast(0.0) + outGain.coerceAtLeast(0.0)
+    return if (!sum.isFinite() || sum <= 1.0) {
+        1f
+    } else {
+        (1.0 / sqrt(sum)).coerceIn(0.5, 1.0).toFloat()
+    }
 }
 
 /** Log-spaced across the audible band: 20 Hz to 20 kHz. */

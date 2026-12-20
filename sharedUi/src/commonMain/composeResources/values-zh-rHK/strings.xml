@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">已分析</string>
     <string name="analysis_in_progress">正在分析…</string>
     <string name="analysis_refining">已分析，正在最佳化…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">搜尋本地音樂資料夾中的歌曲。</string>
     <string name="search_library_hint">歌曲、藝人和專輯</string>
     <string name="search_library_no_results">本地音樂中沒有與「%1$s」匹配的內容。</string>
+    <string name="podcast_episodes_empty">此訂閱來源沒有集數。</string>
+    <string name="podcast_episodes_loading">正在載入集數…</string>
+    <string name="podcasts">Podcast</string>
+    <string name="podcasts_empty">暫時沒有 Podcast。在 YouTube Music 追蹤節目後便會在此顯示。</string>
+    <string name="search_podcasts">搜尋 Podcast</string>
+    <string name="your_best_part">你的精彩片段</string>
+    <string name="your_shows">你的節目</string>
 </resources>

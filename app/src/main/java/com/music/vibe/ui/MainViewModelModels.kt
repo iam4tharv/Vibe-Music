@@ -5,6 +5,7 @@ import com.music.vibe.auth.profileId
 import com.music.vibe.data.model.Account
 import com.music.vibe.data.model.AccountChannel
 import com.music.vibe.data.model.LibraryPage
+import com.music.vibe.data.model.ShelfItem
 import com.music.vibe.data.model.Song
 import com.music.vibe.data.model.UiState
 import com.music.vibe.data.model.UserPlaylist
@@ -19,6 +20,7 @@ internal data class ListenerSnapshot(
     val history: UiState<List<Song>>,
     val playlists: List<UserPlaylist>,
     val owned: Map<String, Boolean>,
+    val podcasts: UiState<List<ShelfItem>> = UiState.Loading,
 )
 
 /**

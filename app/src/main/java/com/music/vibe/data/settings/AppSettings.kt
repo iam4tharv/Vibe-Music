@@ -40,8 +40,9 @@ fun AudioQuality.permits(kind: SourceKind): Boolean = when (this) {
     // No lossless answer is wanted here, and a source that can serve one is
     // the slow half of the list: an addon fronting several catalogues walks
     // all of them before it answers, which is seconds spent to land on a
-    // transcode JioSaavn already has at 320.
-    AudioQuality.HIGH -> !kind.canServeLossless
+    // transcode JioSaavn already has at 320. The hidden built-in priority
+    // source is permitted on High as well so it serves 320kbps/high-tier audio.
+    AudioQuality.HIGH -> !kind.canServeLossless || kind == SourceKind.JIOSAAVN || kind == SourceKind.BUILTIN_ADDON
     AudioQuality.MEDIUM, AudioQuality.LOW -> kind == SourceKind.YOUTUBE
 }
 
@@ -407,14 +408,14 @@ object AppSettings {
     /** Preferred UI refresh rate while [highPerformanceMode] is enabled. */
     val performanceRefreshRate = MutableStateFlow(DEFAULT_PERFORMANCE_REFRESH_RATE)
 
-    /** Stop playback when the app is swiped away from the recent apps screen. */
-    val stopOnTaskRemoved = MutableStateFlow(false)
-
     /** Hides the volume slider on the main player, leaving the rest of the layout to reflow. */
     val hideVolumeBar = MutableStateFlow(false)
 
     /** Hides the "Playing from" / "Played by" caption at the top of the main player. */
     val hideSongStatus = MutableStateFlow(false)
+
+    /** Shows the floating "Best part" chip and scrubber hairline for eligible tracks. */
+    val bestPartButton = MutableStateFlow(true)
 
     /** Swiping a song row plays it next instead of adding it to the end of the queue. */
     val swipeToPlayNext = MutableStateFlow(false)
@@ -437,6 +438,18 @@ object AppSettings {
 
     /** Real backdrop-sampled glass (blur, lens refraction) on the floating nav bar, Android 12+ only. */
     val liquidGlass = MutableStateFlow(false)
+
+    /** Frost Gaussian blur radius in dp for Liquid Glass surfaces (0..24dp). */
+    val liquidGlassBlurDp = MutableStateFlow(DEFAULT_LIQUID_GLASS_BLUR_DP)
+
+    /** SDF edge refraction intensity for Liquid Glass surfaces (0..1). */
+    val liquidGlassRefraction = MutableStateFlow(DEFAULT_LIQUID_GLASS_REFRACTION)
+
+    /** Spectral chromatic dispersion intensity at glass edges (0..1). */
+    val liquidGlassDispersion = MutableStateFlow(DEFAULT_LIQUID_GLASS_DISPERSION)
+
+    /** Dynamically shifts glass specular rim highlights using motion sensors while foregrounded. */
+    val liquidGlassTiltHighlight = MutableStateFlow(DEFAULT_LIQUID_GLASS_TILT_HIGHLIGHT)
 
     /** Blurs unfocused lyric lines, keeping the active line sharp. */
     val lyricsBlur = MutableStateFlow(true)
@@ -768,6 +781,23 @@ object AppSettings {
      */
     val smartTransitionWindow = MutableStateFlow<TransitionWindow?>(null)
 
+    /**
+     * Whether podcasts are part of the app at all.
+     *
+     * Off means off: the tab goes out of the navbar, the podcast shelves
+     * ("Continue listening", "Liked podcasts", "Episodes for later") go off
+     * the Home and Library pages, and the podcasts filter leaves the search
+     * screen. Nothing is deleted — the shelves are still there when podcasts
+     * are switched back on.
+     */
+    val podcastsEnabled = MutableStateFlow(true)
+
+    /**
+     * Whether video podcast episodes automatically play their video feed when available.
+     * Turning this off saves data and keeps video-capable podcasts in audio-only mode.
+     */
+    val podcastVideoEnabled = MutableStateFlow(true)
+
     /** The ceiling that applies to a stream started right now. */
     val effectiveAudioQuality: AudioQuality
         get() = if (meteredConnection.value == true) {
@@ -796,6 +826,8 @@ object AppSettings {
         prefs = context.getSharedPreferences("vibemusic_settings", Context.MODE_PRIVATE)
         this.authStore = authStore
         com.music.vibe.data.spotify.LocalPlaylistStore.init(context)
+        PodcastLibrary.init(context)
+        MediaProgress.init(context)
         readAll()
         watchConnection(context)
     }
@@ -880,15 +912,25 @@ object AppSettings {
         performanceRefreshRate.value = normalizePerformanceRefreshRate(
             prefs.getInt(KEY_PERFORMANCE_REFRESH_RATE, DEFAULT_PERFORMANCE_REFRESH_RATE),
         )
-        stopOnTaskRemoved.value = prefs.getBoolean(KEY_STOP_ON_TASK_REMOVED, false)
         hideVolumeBar.value = prefs.getBoolean(KEY_HIDE_VOLUME_BAR, false)
         hideSongStatus.value = prefs.getBoolean(KEY_HIDE_SONG_STATUS, false)
+        bestPartButton.value = prefs.getBoolean(KEY_BEST_PART_BUTTON, true)
         swipeToPlayNext.value = prefs.getBoolean(KEY_SWIPE_TO_PLAY_NEXT, false)
         dontRepeatSuggestions.value = prefs.getBoolean(KEY_DONT_REPEAT_SUGGESTIONS, false)
         preferMusicOnly.value = prefs.getBoolean(KEY_PREFER_MUSIC_ONLY, false)
         smartVersionAlignment.value = prefs.getBoolean(KEY_SMART_VERSION_ALIGNMENT, true)
         reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, false)
         liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, false)
+        liquidGlassBlurDp.value = prefs.getFloat(KEY_LIQUID_GLASS_BLUR_DP, DEFAULT_LIQUID_GLASS_BLUR_DP)
+            .coerceIn(0f, MAX_LIQUID_GLASS_BLUR_DP)
+        liquidGlassRefraction.value = prefs.getFloat(KEY_LIQUID_GLASS_REFRACTION, DEFAULT_LIQUID_GLASS_REFRACTION)
+            .coerceIn(0f, 1f)
+        liquidGlassDispersion.value = prefs.getFloat(KEY_LIQUID_GLASS_DISPERSION, DEFAULT_LIQUID_GLASS_DISPERSION)
+            .coerceIn(0f, 1f)
+        liquidGlassTiltHighlight.value = prefs.getBoolean(
+            KEY_LIQUID_GLASS_TILT_HIGHLIGHT,
+            DEFAULT_LIQUID_GLASS_TILT_HIGHLIGHT,
+        )
         lyricsBlur.value = prefs.getBoolean(KEY_LYRICS_BLUR, true)
         lyricsOffsetMs.value = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
             .coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS)
@@ -948,6 +990,8 @@ object AppSettings {
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
         spotifySpdcToken.value = prefs.getString(KEY_SPOTIFY_SPDC_TOKEN, "").orEmpty()
         replayGenres.value = prefs.getBoolean(KEY_REPLAY_GENRES, true)
+        podcastsEnabled.value = prefs.getBoolean(KEY_PODCASTS_ENABLED, true)
+        podcastVideoEnabled.value = prefs.getBoolean(KEY_PODCAST_VIDEO_ENABLED, true)
         filterNonMusicAudio.value = prefs.getBoolean(KEY_FILTER_NON_MUSIC_AUDIO, true)
         localMusicSort.value = readLocalMusicSort(KEY_LOCAL_MUSIC_SORT)
         downloadedMusicSort.value = readLocalMusicSort(KEY_DOWNLOADED_MUSIC_SORT)
@@ -1261,11 +1305,6 @@ object AppSettings {
         editor.apply()
     }
 
-    fun setStopOnTaskRemoved(value: Boolean) {
-        stopOnTaskRemoved.value = value
-        prefs.edit().putBoolean(KEY_STOP_ON_TASK_REMOVED, value).apply()
-    }
-
     fun setHideVolumeBar(value: Boolean) {
         hideVolumeBar.value = value
         prefs.edit().putBoolean(KEY_HIDE_VOLUME_BAR, value).apply()
@@ -1274,6 +1313,11 @@ object AppSettings {
     fun setHideSongStatus(value: Boolean) {
         hideSongStatus.value = value
         prefs.edit().putBoolean(KEY_HIDE_SONG_STATUS, value).apply()
+    }
+
+    fun setBestPartButton(value: Boolean) {
+        bestPartButton.value = value
+        prefs.edit().putBoolean(KEY_BEST_PART_BUTTON, value).apply()
     }
 
     fun setSwipeToPlayNext(value: Boolean) {
@@ -1307,6 +1351,42 @@ object AppSettings {
     fun setLiquidGlass(value: Boolean) {
         liquidGlass.value = value
         prefs.edit().putBoolean(KEY_LIQUID_GLASS, value).apply()
+    }
+
+    fun setLiquidGlassBlurDp(value: Float) {
+        val clamped = value.coerceIn(0f, MAX_LIQUID_GLASS_BLUR_DP)
+        liquidGlassBlurDp.value = clamped
+        prefs.edit().putFloat(KEY_LIQUID_GLASS_BLUR_DP, clamped).apply()
+    }
+
+    fun setLiquidGlassRefraction(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        liquidGlassRefraction.value = clamped
+        prefs.edit().putFloat(KEY_LIQUID_GLASS_REFRACTION, clamped).apply()
+    }
+
+    fun setLiquidGlassDispersion(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        liquidGlassDispersion.value = clamped
+        prefs.edit().putFloat(KEY_LIQUID_GLASS_DISPERSION, clamped).apply()
+    }
+
+    fun setLiquidGlassTiltHighlight(value: Boolean) {
+        liquidGlassTiltHighlight.value = value
+        prefs.edit().putBoolean(KEY_LIQUID_GLASS_TILT_HIGHLIGHT, value).apply()
+    }
+
+    fun resetLiquidGlassDefaults() {
+        liquidGlassBlurDp.value = DEFAULT_LIQUID_GLASS_BLUR_DP
+        liquidGlassRefraction.value = DEFAULT_LIQUID_GLASS_REFRACTION
+        liquidGlassDispersion.value = DEFAULT_LIQUID_GLASS_DISPERSION
+        liquidGlassTiltHighlight.value = DEFAULT_LIQUID_GLASS_TILT_HIGHLIGHT
+        prefs.edit()
+            .putFloat(KEY_LIQUID_GLASS_BLUR_DP, DEFAULT_LIQUID_GLASS_BLUR_DP)
+            .putFloat(KEY_LIQUID_GLASS_REFRACTION, DEFAULT_LIQUID_GLASS_REFRACTION)
+            .putFloat(KEY_LIQUID_GLASS_DISPERSION, DEFAULT_LIQUID_GLASS_DISPERSION)
+            .putBoolean(KEY_LIQUID_GLASS_TILT_HIGHLIGHT, DEFAULT_LIQUID_GLASS_TILT_HIGHLIGHT)
+            .apply()
     }
 
     fun setHighPerformanceMode(value: Boolean) {
@@ -2110,15 +2190,25 @@ object AppSettings {
     private const val KEY_REDUCE_ANIMATION = "reduce_animation"
     private const val KEY_HIGH_PERFORMANCE_MODE = "high_performance_mode"
     private const val KEY_PERFORMANCE_REFRESH_RATE = "performance_refresh_rate"
-    private const val KEY_STOP_ON_TASK_REMOVED = "stop_on_task_removed"
     private const val KEY_HIDE_VOLUME_BAR = "hide_volume_bar"
     private const val KEY_HIDE_SONG_STATUS = "hide_song_status"
+    private const val KEY_BEST_PART_BUTTON = "best_part_button"
     private const val KEY_SWIPE_TO_PLAY_NEXT = "swipe_to_play_next"
     private const val KEY_DONT_REPEAT_SUGGESTIONS = "dont_repeat_suggestions"
     private const val KEY_PREFER_MUSIC_ONLY = "prefer_music_only"
     private const val KEY_SMART_VERSION_ALIGNMENT = "smart_version_alignment"
     private const val KEY_REDUCE_BLUR = "reduce_dynamic_blur"
     private const val KEY_LIQUID_GLASS = "liquid_glass"
+    private const val KEY_LIQUID_GLASS_BLUR_DP = "liquid_glass_blur_dp"
+    private const val KEY_LIQUID_GLASS_REFRACTION = "liquid_glass_refraction"
+    private const val KEY_LIQUID_GLASS_DISPERSION = "liquid_glass_dispersion"
+    private const val KEY_LIQUID_GLASS_TILT_HIGHLIGHT = "liquid_glass_tilt_highlight"
+
+    const val DEFAULT_LIQUID_GLASS_BLUR_DP = 8f
+    const val MAX_LIQUID_GLASS_BLUR_DP = 24f
+    const val DEFAULT_LIQUID_GLASS_REFRACTION = 0.5f
+    const val DEFAULT_LIQUID_GLASS_DISPERSION = 0.65f
+    const val DEFAULT_LIQUID_GLASS_TILT_HIGHLIGHT = true
     private const val KEY_LYRICS_BLUR = "lyrics_blur"
     private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
     private const val KEY_TRANSLATION_LANGUAGE = "translation_language"
@@ -2185,8 +2275,20 @@ object AppSettings {
     private const val KEY_DISCORD_BUTTON_1_VISIBLE = "discord_button_1_visible"
     private const val KEY_DISCORD_BUTTON_2_TEXT = "discord_button_2_text"
     private const val KEY_DISCORD_BUTTON_2_VISIBLE = "discord_button_2_visible"
+    fun setPodcastsEnabled(value: Boolean) {
+        podcastsEnabled.value = value
+        prefs.edit().putBoolean(KEY_PODCASTS_ENABLED, value).apply()
+    }
+
+    fun setPodcastVideoEnabled(value: Boolean) {
+        podcastVideoEnabled.value = value
+        prefs.edit().putBoolean(KEY_PODCAST_VIDEO_ENABLED, value).apply()
+    }
+
     private const val KEY_DISCORD_INFO_DISMISSED = "discord_info_dismissed"
     private const val KEY_LAST_VERSION_CODE = "last_version_code"
+    private const val KEY_PODCASTS_ENABLED = "podcasts_enabled"
+    private const val KEY_PODCAST_VIDEO_ENABLED = "podcast_video_enabled"
 }
 
 

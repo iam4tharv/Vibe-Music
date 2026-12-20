@@ -73,10 +73,8 @@ class MediaWidgetActions : BroadcastReceiver() {
     }
 
     private fun MediaController.execute(action: String) {
-        // No live or restored queue means the buttons have nothing to control.
-        if (mediaItemCount == 0) return
-        when (action) {
-            ACTION_TOGGLE -> if (playWhenReady) {
+        if (action == ACTION_TOGGLE) {
+            if (playWhenReady) {
                 pause()
             } else {
                 // Sitting at the end of the queue, play() alone would set
@@ -85,6 +83,11 @@ class MediaWidgetActions : BroadcastReceiver() {
                 prepareIfIdle()
                 play()
             }
+            return
+        }
+        // No live or restored queue means the remaining buttons have nothing to control.
+        if (mediaItemCount == 0) return
+        when (action) {
             // Skipping does not start anything that wasn't already started —
             // skipping while paused leaves you paused, here as everywhere else.
             // The prepare is so the new track actually loads, and so the session

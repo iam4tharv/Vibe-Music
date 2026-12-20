@@ -55,6 +55,17 @@ object Mp4Tagger {
         /** The A2 form, kept beside [lyrics] rather than instead of it — see [freeformItem]. */
         wordLyrics: String? = null,
     ): ByteArray {
+        com.music.vibe.playback.audio.RustCoreBridge.tagMp4(
+            bytes = bytes,
+            title = title,
+            artist = artist,
+            album = album,
+            lyrics = lyrics,
+            wordLyrics = wordLyrics,
+            wordField = WORD_LYRICS_FIELD,
+            cover = cover,
+            coverIsPng = coverIsPng,
+        )?.let { return it }
         val items = mutableListOf<ByteArray>()
         // © is iTunes's own "copyright" prefix for the four text atoms
         // below — not a copyright mark here, just the byte their readers key on.

@@ -33,6 +33,7 @@ import com.music.vibe.data.YtMusicRepository
 import com.music.vibe.data.listentogether.ListenTogether
 import com.music.vibe.data.model.SearchFilter
 import com.music.vibe.data.model.SearchResult
+import kotlinx.coroutines.CancellationException
 import com.music.vibe.data.settings.AppSettings
 import com.music.vibe.data.settings.AutomixPerformanceMode
 import com.music.vibe.data.sources.SourceResolver
@@ -426,6 +427,8 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                         results[trackId] = head
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (error: Throwable) {
                 // Throwable, not Exception: decode leans on MediaCodec, and an
                 // OOM or a codec-level Error uncaught on a pool thread that is
@@ -831,10 +834,13 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 } else {
                     Log.d(TAG, "No YouTube match for Automix analysis of $trackId")
                 }
+            } catch (c: CancellationException) {
+                sourceResolutions.remove(trackId)
+                throw c
             } catch (error: Throwable) {
                 Log.d(TAG, "YouTube match failed for Automix analysis of $trackId: ${error.message}")
-            } finally {
                 sourceResolutionAttempted.add(trackId)
+            } finally {
                 sourceResolutions.remove(trackId)
             }
         }

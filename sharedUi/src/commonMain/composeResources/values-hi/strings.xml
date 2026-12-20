@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">विश्लेषित</string>
     <string name="analysis_in_progress">विश्लेषण हो रहा है…</string>
     <string name="analysis_refining">विश्लेषित, सुधार हो रहा है…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">आपके लोकल म्यूज़िक फ़ोल्डर के गाने खोजें.</string>
     <string name="search_library_hint">गाने, कलाकार और एल्बम</string>
     <string name="search_library_no_results">लोकल म्यूज़िक में “%1$s” से मेल खाता कुछ नहीं.</string>
+    <string name="podcast_episodes_empty">इस फ़ीड में कोई एपिसोड नहीं है।</string>
+    <string name="podcast_episodes_loading">एपिसोड लोड हो रहे हैं…</string>
+    <string name="podcasts">पॉडकास्ट</string>
+    <string name="podcasts_empty">अभी कोई पॉडकास्ट नहीं है। YouTube Music पर किसी शो को फ़ॉलो करें और वह यहाँ दिखाई देगा।</string>
+    <string name="search_podcasts">पॉडकास्ट खोजें</string>
+    <string name="your_best_part">आपका सबसे अच्छा हिस्सा</string>
+    <string name="your_shows">आपके शो</string>
 </resources>

@@ -4,8 +4,9 @@ import com.music.vibe.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
@@ -207,8 +208,32 @@ object TrackLog {
         val since = held.filter { from == null || it.at >= from }
         val window = since.filter { it.track == null || it.track == song.videoId }
         header(song, stats, from, window.size, since.size - window.size) + "\n" +
-            window.joinToString("\n") { "${CLOCK.format(Date(it.at))} ${it.level} ${it.text}" } +
+            window.joinToString("\n") { "${formatClock(it.at)} ${it.level} ${it.text}" } +
             "\n"
+    }
+
+    /**
+     * Chronological dump of all currently buffered [TrackLog] entries for diagnostic exports.
+     */
+    fun dumpRecent(): String {
+        val snapshot = synchronized(lines) { lines.toList() }
+        if (snapshot.isEmpty()) return ""
+        val zone = ZoneId.systemDefault()
+        return buildString {
+            for (entry in snapshot) {
+                append(formatDumpTimestamp(entry.at, zone))
+                append(' ')
+                append(entry.level)
+                entry.track?.let { id ->
+                    append(" [")
+                    append(id)
+                    append(']')
+                }
+                append(' ')
+                append(entry.text)
+                append('\n')
+            }
+        }
     }
 
     // ── The part that isn't the log ─────────────────────────────────────────
@@ -234,8 +259,8 @@ object TrackLog {
         appendLine("playing: ${stats.describe()}")
         sourcesLine()?.let(::appendLine)
         appendLine(
-            "window: ${from?.let { CLOCK.format(Date(it)) } ?: "everything held"} → " +
-                "${CLOCK.format(Date())} ($count lines" +
+            "window: ${from?.let(::formatClock) ?: "everything held"} → " +
+                "${formatClock(System.currentTimeMillis())} ($count lines" +
                 (if (elsewhere > 0) ", $elsewhere for other tracks left out)" else ")"),
         )
         headerLines().forEach(::appendLine)
@@ -260,7 +285,17 @@ object TrackLog {
         return measured + promised + tier
     }
 
-    private val CLOCK = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val CLOCK_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+
+    private val DUMP_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+
+    internal fun formatClock(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        CLOCK_FORMATTER.format(Instant.ofEpochMilli(epochMillis).atZone(zone))
+
+    internal fun formatDumpTimestamp(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        DUMP_FORMATTER.format(Instant.ofEpochMilli(epochMillis).atZone(zone))
 
     /**
      * How far back of a track's selection to reach when nothing was ever filed

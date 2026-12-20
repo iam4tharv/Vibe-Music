@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">วิเคราะห์แล้ว</string>
     <string name="analysis_in_progress">กำลังวิเคราะห์…</string>
     <string name="analysis_refining">วิเคราะห์แล้ว กำลังปรับแต่ง…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">ค้นหาเพลงในโฟลเดอร์เพลงในเครื่องของคุณ</string>
     <string name="search_library_hint">เพลง ศิลปิน และอัลบั้ม</string>
     <string name="search_library_no_results">ไม่มีอะไรในเพลงในเครื่องตรงกับ “%1$s”</string>
+    <string name="podcast_episodes_empty">ไม่มีตอนในฟีดนี้</string>
+    <string name="podcast_episodes_loading">กำลังโหลดตอน…</string>
+    <string name="podcasts">พอดแคสต์</string>
+    <string name="podcasts_empty">ยังไม่มีพอดแคสต์ ติดตามรายการบน YouTube Music แล้วรายการจะแสดงที่นี่</string>
+    <string name="search_podcasts">ค้นหาพอดแคสต์</string>
+    <string name="your_best_part">ท่อนที่ดีที่สุดของคุณ</string>
+    <string name="your_shows">รายการของคุณ</string>
 </resources>

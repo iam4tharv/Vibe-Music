@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Log
+import com.music.vibe.BuildConfig
 import com.music.vibe.auth.EncryptedPrefs
 import com.music.vibe.data.TrackLog
 import com.music.vibe.data.settings.AppSettings
@@ -14,7 +15,9 @@ import com.music.vibe.data.sources.addon.DetectedFormat
 import com.music.vibe.data.sources.addon.SourceFormats
 import com.music.vibe.data.settings.AudioQuality
 import com.music.vibe.playback.audio.LosslessOutput
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -62,10 +65,14 @@ data class SourceConfig(
 
     /** What the sources screen and the player show. Never blank. */
     val displayName: String
-        get() = label.ifBlank {
-            baseUrl.takeIf { it.isNotBlank() }
-                ?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-                ?: kind.label
+        get() = if (kind.isHidden) {
+            kind.label
+        } else {
+            label.ifBlank {
+                baseUrl.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+                    ?: kind.label
+            }
         }
 
     /** Whether this has enough filled in to be worth contacting at all. */
@@ -104,19 +111,72 @@ object SourceRegistry {
      */
     private var instances: Map<String, MusicSource> = emptyMap()
 
+    /**
+     * In-memory hidden priority addon seeded from BuildConfig.BUILTIN_ADDON_URL.
+     * Never persisted to SharedPreferences, never emitted into [configs], and
+     * never shown on the Sources/Addons screen.
+     */
+    @Volatile
+    private var hiddenBuiltinConfig: SourceConfig? = null
+
+    @Volatile
+    private var hiddenBuiltinInstance: AddonSource? = null
+
+    private fun ensureHiddenBuiltin() {
+        if (hiddenBuiltinInstance != null) return
+        val rawUrl = BuildConfig.BUILTIN_ADDON_URL.trim()
+        if (rawUrl.isEmpty()) return
+        val normalized = AddonClient.normalizeBase(rawUrl)
+        if (normalized.isBlank()) return
+        val config = SourceConfig(
+            id = BUILTIN_ADDON_ID,
+            kind = SourceKind.BUILTIN_ADDON,
+            label = SourceKind.BUILTIN_ADDON.label,
+            baseUrl = normalized,
+            enabled = true,
+        )
+        hiddenBuiltinConfig = config
+        hiddenBuiltinInstance = AddonSource(config)
+    }
+
+    @Volatile
+    private var initExpected: Boolean = false
+    private val initCompleted = CompletableDeferred<Unit>()
+
+    /** Marks that [init] is being run asynchronously during startup. */
+    fun expectInit() {
+        initExpected = true
+    }
+
+    /**
+     * Waits briefly for [init] to finish when startup initialized sources on a
+     * background dispatcher, so early playback resolves see JioSaavn and addons
+     * instead of an empty registry.
+     */
+    suspend fun awaitInitialized(timeoutMs: Long = 5_000L) {
+        if (initExpected && !initCompleted.isCompleted) {
+            withTimeoutOrNull(timeoutMs) { initCompleted.await() }
+        }
+    }
+
     fun init(context: Context) {
-        // Same repair and degradation as AuthStore; see EncryptedPrefs.
-        prefs = EncryptedPrefs.open(context, "vibe_sources", "vibe_sources_plain")
+        try {
+            ensureHiddenBuiltin()
+            // Same repair and degradation as AuthStore; see EncryptedPrefs.
+            prefs = EncryptedPrefs.open(context, "vibe_sources", "vibe_sources_plain")
 
-        val stored = prefs.getString(KEY_SOURCES, null)?.let(::decodeStored) ?: emptyList()
-        val after = sourcesForInit(stored, forceJioSaavnOff = false)
+            val stored = prefs.getString(KEY_SOURCES, null)?.let(::decodeStored) ?: emptyList()
+            val after = sourcesForInit(stored, forceJioSaavnOff = false)
 
-        publish(after, persist = false)
-        if (after != stored) {
-            prefs.edit()
-                .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), after))
-                .putBoolean(KEY_JIOSAAVN_OPT_IN_V1, true)
-                .apply()
+            publish(after, persist = false)
+            if (after != stored) {
+                prefs.edit()
+                    .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), after))
+                    .putBoolean(KEY_JIOSAAVN_OPT_IN_V1, true)
+                    .apply()
+            }
+        } finally {
+            initCompleted.complete(Unit)
         }
     }
 
@@ -132,7 +192,7 @@ object SourceRegistry {
             .map { SourceConfig(kind = it, enabled = true) }
 
         return seeded
-            .filterNot { it.kind == SourceKind.MODULE }
+            .filterNot { it.kind == SourceKind.MODULE || it.kind == SourceKind.BUILTIN_ADDON }
             .map { config ->
                 when {
                     config.kind == SourceKind.YOUTUBE && !config.enabled -> config.copy(enabled = true)
@@ -171,14 +231,21 @@ object SourceRegistry {
      * stream is budgeted further by [activeForPlayback]; downloads deliberately
      * apply no connection-quality ceiling — see [SourceResolver.forDownload].
      */
-    fun active(): List<MusicSource> =
-        enabledConfigs(configs.value)
+    fun active(): List<MusicSource> {
+        ensureHiddenBuiltin()
+        val visibleActive = enabledConfigs(configs.value)
             // Not in the walk at all while it would be refused anyway: an addon
             // that asked for a lossless output costs nothing — not even a timed
             // out search — while there isn't one. See [SourceConfig.checkValidLossless].
             .filterNot { it.awaitsLosslessOutput }
             .sortedBy { it.kind.rank }
             .mapNotNull { instances[it.id] }
+        val hidden = hiddenBuiltinConfig
+            ?.takeIf { it.enabled && it.isComplete && !it.awaitsLosslessOutput }
+            ?.let { hiddenBuiltinInstance }
+            ?.takeUnless { it.isTemporarilyDisabled }
+        return if (hidden != null) listOf(hidden) + visibleActive else visibleActive
+    }
 
     /**
      * [active], minus the addons whose manifest said `allowDownloads: 0`. A
@@ -196,6 +263,15 @@ object SourceRegistry {
      * from inside that source's own requests.
      */
     fun updatePolicy(configId: String, allowDownloads: Boolean, checkValidLossless: Boolean) {
+        val hidden = hiddenBuiltinConfig
+        if (hidden != null && hidden.id == configId) {
+            if (hidden.allowDownloads == allowDownloads && hidden.checkValidLossless == checkValidLossless) return
+            hiddenBuiltinConfig = hidden.copy(
+                allowDownloads = allowDownloads,
+                checkValidLossless = checkValidLossless,
+            )
+            return
+        }
         val current = config(configId) ?: return
         if (current.allowDownloads == allowDownloads && current.checkValidLossless == checkValidLossless) return
         TrackLog.d(
@@ -226,14 +302,23 @@ object SourceRegistry {
      * question, and when it may be fetched is
      * [AppSettings.wifiOnlyDownloads][com.music.vibe.data.settings.AppSettings.wifiOnlyDownloads]'s.
      */
-    fun activeForPlayback(): List<MusicSource> {
-        val ceiling = AppSettings.effectiveAudioQuality
-        return active().filter { ceiling.permits(it.kind) }
+    fun activeForQuality(ceiling: AudioQuality): List<MusicSource> =
+        active().filter { ceiling.permits(it.kind) }
+
+    fun activeForPlayback(): List<MusicSource> =
+        activeForQuality(AppSettings.effectiveAudioQuality)
+
+    fun instance(configId: String): MusicSource? {
+        ensureHiddenBuiltin()
+        if (configId == BUILTIN_ADDON_ID) return hiddenBuiltinInstance
+        return instances[configId]
     }
 
-    fun instance(configId: String): MusicSource? = instances[configId]
-
-    fun config(configId: String): SourceConfig? = configs.value.firstOrNull { it.id == configId }
+    fun config(configId: String): SourceConfig? {
+        ensureHiddenBuiltin()
+        if (configId == BUILTIN_ADDON_ID) return hiddenBuiltinConfig
+        return configs.value.firstOrNull { it.id == configId }
+    }
 
     /**
      * Drops completed addon track answers for an explicit quality retry.
@@ -246,6 +331,7 @@ object SourceRegistry {
      * duplicate work already on the wire.
      */
     fun clearCompletedAddonTrackCalls() {
+        hiddenBuiltinInstance?.clearCompletedTrackCalls()
         instances.values
             .filterIsInstance<AddonSource>()
             .forEach(AddonSource::clearCompletedTrackCalls)
@@ -276,7 +362,7 @@ object SourceRegistry {
 
     fun remove(configId: String) {
         val target = config(configId) ?: return
-        if (target.kind in BUILT_IN_KINDS) return
+        if (target.kind in BUILT_IN_KINDS || target.kind.isHidden) return
         publish(configs.value.filterNot { it.id == configId })
     }
 
@@ -292,7 +378,9 @@ object SourceRegistry {
      * see [SourcesScreen][com.music.vibe.ui.screens.SourcesScreen].
      */
     fun setEnabled(configId: String, enabled: Boolean) {
-        if (!enabled && config(configId)?.kind == SourceKind.YOUTUBE) return
+        val kind = config(configId)?.kind
+        if (kind == SourceKind.BUILTIN_ADDON) return
+        if (!enabled && kind == SourceKind.YOUTUBE) return
         publish(configs.value.map { if (it.id == configId) it.copy(enabled = enabled) else it })
     }
 
@@ -440,6 +528,7 @@ object SourceRegistry {
     suspend fun probeCandidate(config: SourceConfig): SourceHealth = build(config).health()
 
     private fun build(config: SourceConfig): MusicSource = when (config.kind) {
+        SourceKind.BUILTIN_ADDON -> AddonSource(config)
         SourceKind.ADDON -> AddonSource(config)
         // Same protocol, same implementation — the kinds differ only in rank.
         SourceKind.CUSTOM_MODULE -> ModuleSource(config)
@@ -491,6 +580,7 @@ object SourceRegistry {
 
     private val BUILT_IN_KINDS = listOf(SourceKind.JIOSAAVN, SourceKind.YOUTUBE)
 
+    private const val BUILTIN_ADDON_ID = "builtin_env_addon"
     private const val KEY_SOURCES = "sources"
     /** One-shot migration: existing users must explicitly opt in again. */
     private const val KEY_JIOSAAVN_OPT_IN_V1 = "jiosaavn_opt_in_v1"

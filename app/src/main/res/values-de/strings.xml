@@ -1136,6 +1136,16 @@
 
     <string name="eq_preset_late_night">Late night</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dance</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Custom</string>
 
     <string name="translation_language">Translation language</string>
@@ -1290,4 +1300,94 @@
     <string name="spotify_track_unavailable">Diesen Titel gab es nicht auf YouTube Music</string>
     <string name="sleep_timer_custom">Benutzerdefiniert</string>
     <string name="start_sleep_timer">Schlaftimer starten</string>
+
+    <string name="add_to_episodes_for_later">Zu „Folgen für später“ hinzufügen</string>
+    <string name="audiobook_chapter_count">%1$d Kapitel</string>
+    <string name="audiobook_chapters">Kapitel</string>
+    <string name="audiobook_no_chapters">Keine Kapitel für dieses Buch gefunden.</string>
+    <string name="audiobook_read_by">Gelesen von %1$s</string>
+    <string name="audiobooks">Hörbücher</string>
+    <string name="audiobooks_empty">Keine Bücher gefunden.</string>
+    <string name="audiobooks_loading">Bücher werden geladen…</string>
+    <string name="audiobooks_search_hint">Bücher suchen</string>
+    <string name="audiobooks_subtitle">Gemeinfreie Bücher zum Anhören</string>
+    <string name="best_part_not_found">Konnte keine beste Stelle für %1$s finden</string>
+    <string name="continue_listening">Weiterhören</string>
+    <string name="continue_listening_empty">Noch nichts abgespielt.</string>
+    <string name="continue_listening_removed">Aus Weiterhören entfernt</string>
+    <string name="download_all_episodes">Alle Folgen herunterladen</string>
+    <string name="download_book_confirm">%1$d Kapitel herunterladen?</string>
+    <string name="download_book_started">%1$d Kapitel werden heruntergeladen</string>
+    <string name="download_episode">Folge herunterladen</string>
+    <string name="download_episodes_confirm">%1$d Folgen herunterladen?</string>
+    <string name="download_episodes_started">%1$d Folgen werden heruntergeladen</string>
+    <string name="download_whole_book">Ganzes Buch herunterladen</string>
+    <string name="episode_options">Folgenoptionen</string>
+    <string name="episodes_for_later">Folgen für später</string>
+    <string name="like_episode">Folge gefällt mir</string>
+    <string name="liked_podcasts">Gefallene Podcasts</string>
+    <string name="liquid_glass_blur">Mattglas-Unschärfe</string>
+    <string name="liquid_glass_blur_clear">Klar</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">Chromatische Dispersion</string>
+    <string name="liquid_glass_refraction">Brechungstiefe</string>
+    <string name="liquid_glass_reset">Liquid-Glass-Standards zurücksetzen</string>
+    <string name="liquid_glass_tilt_highlight">Neigungsreaktive Lichtkanten</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">Verschiebt das Randlicht beim Neigen des Geräts</string>
+    <string name="media_listened">Angehört</string>
+    <string name="media_resume">%1$s fortsetzen</string>
+    <string name="monthly_views">%1$s monatliche Aufrufe</string>
+    <string name="newest_first">Neueste zuerst</string>
+    <string name="notification_action_next">Weiter</string>
+    <string name="notification_action_previous">Zurück</string>
+    <string name="notification_ready_to_play">Bereit zur Wiedergabe</string>
+    <string name="notification_tap_play_to_start">Tippe auf Wiedergabe, um zu starten</string>
+    <string name="oldest_first">Älteste zuerst</string>
+    <string name="play_from_best_part">Ab der besten Stelle abspielen</string>
+    <string name="podcast_episodes_empty">Keine Folgen in diesem Feed.</string>
+    <string name="podcast_episodes_loading">Folgen werden geladen…</string>
+    <string name="podcasts">Podcasts</string>
+    <string name="podcasts_empty">Noch keine Podcasts. Folge einer Sendung auf YouTube Music, damit sie hier erscheint.</string>
+    <string name="podcasts_enabled_subtitle">Blendet Tab, Bereiche und Suchfilter aus. Bereits gespeicherte Downloads bleiben erhalten.</string>
+    <string name="release_action_community">Community beitreten</string>
+    <string name="release_action_continue">Weiter zur Musik</string>
+    <string name="release_action_donate">Mit UPI spenden</string>
+    <string name="release_action_get_started">Loslegen</string>
+    <string name="release_action_hide_changelog">Änderungen ausblenden</string>
+    <string name="release_action_star">Auf GitHub markieren</string>
+    <string name="release_action_view_changelog">Änderungsprotokoll</string>
+    <string name="release_banner_content_description">Vibe Music Release-Banner</string>
+    <string name="release_subtitle_fresh">Verlustfreier Audioplayer · v%1$s</string>
+    <string name="release_subtitle_update">Aktualisiert &amp; bereit · v%1$s</string>
+    <string name="release_view_github_releases">Vollständiges Changelog auf GitHub ansehen</string>
+    <string name="remove_from_continue_listening">Aus „Weiterhören“ entfernen</string>
+    <string name="remove_from_episodes_for_later">Aus „Folgen für später“ entfernen</string>
+    <string name="search_continue_listening">Folgen oder Shows suchen</string>
+    <string name="search_podcasts">Podcasts suchen</string>
+    <string name="settings_best_part">Beste Stelle</string>
+    <string name="settings_best_part_subtitle">Zeigt einen Schnellzugriff und eine Markierung für den Höhepunkt eines Songs</string>
+    <string name="settings_category_podcasts">Podcasts</string>
+    <string name="smart_download">Intelligenter Download</string>
+    <string name="smart_download_cover">Diese und die nächsten Folgen</string>
+    <string name="smart_download_started">%1$d Folgen werden heruntergeladen</string>
+    <string name="unlike_episode">Gefällt mir für Folge entfernen</string>
+    <string name="welcome_to_vibe_music">Willkommen bei Vibe Music</string>
+    <string name="whats_new_in_vibe_music">Neu in %1$s</string>
+    <string name="your_best_part">Deine beste Stelle</string>
+    <string name="your_shows">Deine Shows</string>
+    <string-array name="release_highlights">
+        <item>Spotify-Import im Hintergrund: Gleiche Playlists und Alben mit über 200 Titeln im Hintergrund mit Fortschrittsanzeige und Teilspeicherung ab.</item>
+        <item>Smarte Playlists: Automatische Mixe für Meistgespielt (30 Tage), Kürzlich hinzugefügt und Vergessene Favoriten.</item>
+        <item>Stapelaktionen: Lang drücken oder Auswählen tippen, um mehrere Titel auf einmal herunterzuladen, einzureihen oder zu verwalten.</item>
+        <item>Vollständige Konto- &amp; Dienst-Backups: Sichere und stelle YouTube-Music-Sitzungen und verbundene Dienste nahtlos wieder her.</item>
+        <item>Verbesserter Klang &amp; UI-Feinschliff: SQLite-Verlauf und -Downloads, sofortiger Start und optimierte Lossless-Wiedergabe.</item>
+    </string-array>
+    <string name="podcast_video_enabled">Podcast-Video</string>
+    <string name="podcast_video_enabled_subtitle">Video für Folgen abspielen, die eines enthalten. Ausschalten, um Daten zu sparen oder nur Audio zu hören.</string>
+    <string name="podcast_video_on">Ein</string>
+    <string name="podcast_video_off">Aus</string>
+    <string name="podcast_switch_to_audio">Nur Audio wiedergeben</string>
+    <string name="podcast_watch_video">Video ansehen</string>
+    <string name="podcast_keep_your_place">Position beibehalten</string>
+    <string name="podcast_video_badge_short">Video</string>
 </resources>

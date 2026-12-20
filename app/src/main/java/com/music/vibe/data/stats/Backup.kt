@@ -71,6 +71,9 @@ object Backup {
                 com.music.vibe.data.spotify.LocalPlaylistStore.exportJson()?.let {
                     put("local_playlists_json", it)
                 }
+                com.music.vibe.data.bestpart.BestParts.exportJson()?.let {
+                    put("best_part_mine", it)
+                }
                 putAll(com.music.vibe.download.Downloads.exportForBackup())
             }
             val authData = AppSettings.exportAuthBackup().ifEmpty {
@@ -124,7 +127,9 @@ object Backup {
                     }
                 }
             AppSettings.importPrefs(
-                decodedSettings.filterKeys { it != "search_history" && it != "local_playlists_json" },
+                decodedSettings.filterKeys {
+                    it != "search_history" && it != "local_playlists_json" && it != "best_part_mine"
+                },
             )
             if (decodedSettings.containsKey("search_history")) {
                 SearchHistory.importJson(decodedSettings["search_history"] as? String)
@@ -134,6 +139,11 @@ object Backup {
             if (decodedSettings.containsKey("local_playlists_json")) {
                 com.music.vibe.data.spotify.LocalPlaylistStore.importJson(
                     decodedSettings["local_playlists_json"] as? String,
+                )
+            }
+            if (decodedSettings.containsKey("best_part_mine")) {
+                com.music.vibe.data.bestpart.BestParts.importJson(
+                    decodedSettings["best_part_mine"] as? String,
                 )
             }
             com.music.vibe.download.Downloads.importFromBackup(decodedSettings)

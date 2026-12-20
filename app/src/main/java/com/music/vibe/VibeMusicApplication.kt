@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
-import android.graphics.Bitmap
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -14,9 +13,10 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowHardware
 import coil3.request.allowRgb565
-import coil3.request.bitmapConfig
 import coil3.request.crossfade
+import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -24,6 +24,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import com.music.vibe.auth.AuthStore
 import com.music.vibe.data.DebugLog
+import com.music.vibe.data.logging.PersistentLogStore
 import com.music.vibe.data.lyrics.LyricsTranslation
 import androidx.appcompat.app.AppCompatDelegate
 import com.music.vibe.ui.player.AndroidPlayerHost
@@ -49,13 +50,19 @@ import com.music.vibe.download.Downloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlin.concurrent.thread
 
 class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        try {
+            android.system.Os.setenv("MESA_DEBUG", "silent", true)
+            android.system.Os.setenv("MESA_LOG_FILE", "/dev/null", true)
+            android.system.Os.setenv("MESA_LOG_LEVEL", "none", true)
+        } catch (t: Throwable) {
+            android.util.Log.w("VibeMusicApplication", "Failed to set MESA environment variables in onCreate", t)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channelId = ANNOUNCEMENTS_CHANNEL_ID
             val channel = NotificationChannel(
@@ -68,21 +75,20 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
         }
-        try {
-            android.system.Os.setenv("MESA_DEBUG", "silent", true)
-            android.system.Os.setenv("MESA_LOG_FILE", "/dev/null", true)
-            android.system.Os.setenv("MESA_LOG_LEVEL", "none", true)
-        } catch (_: Throwable) {}
-        ensureWebViewCacheDirs(this)
+        // Install persistent rolling file logger and crash handler early so startup
+        // warnings, errors, and crashes survive process death.
+        PersistentLogStore.install(this)
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
         PlayerPlatform.install(AndroidPlayerHost(this))
         com.music.vibe.ui.AppUi.install(com.music.vibe.ui.AndroidAppUiHost)
-        // The shared data layer (lyrics, the YouTube Music client) logs to
-        // logcat on debug builds only, as the app's own DebugLog always has.
-        if (BuildConfig.DEBUG) {
-            DebugLog.sink = DebugLog.Sink { level, tag, message, error ->
+        com.music.vibe.playback.audio.RustCoreBridge.installAllHooks()
+        // Persist WARN/ERROR entries to the rolling file logger in all builds, and echo
+        // to logcat on debug builds as the app's own DebugLog always has.
+        DebugLog.sink = DebugLog.Sink { level, tag, message, error ->
+            PersistentLogStore.record(level, tag, message, error)
+            if (BuildConfig.DEBUG) {
                 when (level) {
                     'D' -> android.util.Log.d(tag, message, error)
                     'I' -> android.util.Log.i(tag, message, error)
@@ -124,11 +130,21 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
             container.applicationScope.launch { Innertube.ensureSessionScope() }
         }
         container.initializeCoreStores()
+        container.applicationScope.launch(container.dispatchers.io) {
+            ensureWebViewCacheDirs(this@VibeMusicApplication)
+            com.music.vibe.data.bestpart.BestParts.init(this@VibeMusicApplication)
+            runCatching {
+                com.google.firebase.messaging.FirebaseMessaging.getInstance()
+                    .subscribeToTopic(ANNOUNCEMENTS_CHANNEL_ID)
+            }
+        }
         if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
-            AudioCache.clear()
-            SingletonImageLoader.get(this).let { loader ->
-                loader.memoryCache?.clear()
-                loader.diskCache?.clear()
+            container.applicationScope.launch {
+                AudioCache.clear()
+                SingletonImageLoader.get(this@VibeMusicApplication).let { loader ->
+                    loader.memoryCache?.clear()
+                    loader.diskCache?.clear()
+                }
             }
         }
         // Initialize LastFM with saved settings if available
@@ -151,6 +167,7 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
      */
     private val imageOkHttpClient by lazy {
         OkHttpClient.Builder()
+            .cache(Cache(File(cacheDir, "image_http_cache"), 32L * 1024 * 1024))
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
                 maxRequestsPerHost = 32
@@ -169,12 +186,15 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
                 add(WebDavCoilAuth())
                 add(SmbCoverFetcher.Factory())
             }
-            .coroutineContext(Dispatchers.IO)
-            .bitmapConfig(Bitmap.Config.RGB_565)
+            .fetcherCoroutineContext(Dispatchers.IO)
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(4))
+            // Keep zero-copy GPU Hardware Bitmaps enabled on Android 8+ instead
+            // of forcing software RGB_565 uploads on every scroll frame.
+            .allowHardware(true)
             .allowRgb565(true)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.12)
                     .build()
             }
             .diskCache {
@@ -234,7 +254,9 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
                 android.system.Os.setenv("MESA_DEBUG", "silent", true)
                 android.system.Os.setenv("MESA_LOG_FILE", "/dev/null", true)
                 android.system.Os.setenv("MESA_LOG_LEVEL", "none", true)
-            } catch (_: Throwable) {}
+            } catch (t: Throwable) {
+                android.util.Log.w("VibeMusicApplication", "Failed to set MESA environment variables in static init", t)
+            }
         }
 
         private fun ensureWebViewCacheDirs(context: android.content.Context) {
@@ -243,7 +265,24 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
                 val webViewDir = File(cache, "WebView/Default/HTTP Cache/Code Cache")
                 File(webViewDir, "js").mkdirs()
                 File(webViewDir, "wasm").mkdirs()
-            } catch (_: Throwable) {}
+
+                val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    context.dataDir
+                } else {
+                    context.filesDir.parentFile
+                }
+                val appWebViewDir = dataRoot?.let { File(it, "app_webview") }
+                if (appWebViewDir != null && appWebViewDir.isDirectory) {
+                    listOf("variations_seed", "variations_seed_new").forEach { name ->
+                        val seedFile = File(appWebViewDir, name)
+                        if (seedFile.isFile && seedFile.length() == 0L) {
+                            seedFile.delete()
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                DebugLog.w("VibeMusicApplication", "Failed to pre-create WebView cache directories", t)
+            }
         }
     }
 }

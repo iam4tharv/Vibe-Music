@@ -12,6 +12,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,10 +36,15 @@ import java.util.concurrent.TimeUnit
  * request abandoned after it has already reached somebody's server is work
  * their server did for nobody.
  */
-class AddonClient(rawBaseUrl: String) {
+class AddonClient(
+    rawBaseUrl: String,
+    private val redactHost: Boolean = false,
+) {
 
     /** Where this addon lives, with `/manifest.json` and trailing slashes off. */
     val baseUrl: String = normalizeBase(rawBaseUrl)
+
+    private fun logUrl(url: String): String = if (redactHost) "[built-in]" else redact(url)
 
     private val json = Json {
         isLenient = true
@@ -66,6 +74,25 @@ class AddonClient(rawBaseUrl: String) {
     @Volatile
     private var quietUntilMs = 0L
 
+    /**
+     * Cooldown window after an HTTP 401/403 rejection (revoked token, disabled
+     * access, or IP/WAF block) so the client does not hammer a rejecting
+     * endpoint on every track, search, and prefetch.
+     */
+    private val accessDeniedLock = Any()
+
+    @Volatile
+    private var accessDeniedUntilMs = 0L
+
+    @Volatile
+    private var accessDeniedReason: String? = null
+
+    val isAccessDenied: Boolean
+        get() = System.currentTimeMillis() < accessDeniedUntilMs
+
+    val lastAccessDeniedReason: String?
+        get() = accessDeniedReason?.takeIf { isAccessDenied }
+
     // ── Manifest ──────────────────────────────────────────────────────────
 
     /**
@@ -81,7 +108,7 @@ class AddonClient(rawBaseUrl: String) {
      */
     suspend fun manifest(): Result<AddonManifest> = manifests.get(
         key = baseUrl,
-        describe = { "▶ addon manifest(${redact(baseUrl)})" },
+        describe = { "▶ addon manifest(${logUrl(baseUrl)})" },
     ) {
         fetch<AddonManifest>(manifestUrl(baseUrl)).mapCatching { manifest ->
             if (manifest.id.isBlank()) {
@@ -140,7 +167,7 @@ class AddonClient(rawBaseUrl: String) {
             // and an addon whose catalogue differs by tier would otherwise
             // answer the second one with the first one's rows.
             key = keyOf(trimmed, params.toString()),
-            describe = { "▶ addon search(${redact(baseUrl)}) q=\"$trimmed\" tier=$tier" },
+            describe = { "▶ addon search(${logUrl(baseUrl)}) q=\"$trimmed\" tier=$tier" },
         ) {
             fetch<AddonSearchResponse>(endpoint(listOf("search"), params + ("q" to trimmed)))
         }.map { it.tracks }
@@ -160,7 +187,7 @@ class AddonClient(rawBaseUrl: String) {
         val params = settingsFor(tier)
         return streams.get(
             key = keyOf(trackId, params.toString()),
-            describe = { "▶ addon stream(${redact(baseUrl)}) id=$trackId tier=$tier" },
+            describe = { "▶ addon stream(${logUrl(baseUrl)}) id=$trackId tier=$tier" },
         ) {
             fetch<AddonStream>(endpoint(listOf("stream", trackId), params))
         }
@@ -287,10 +314,9 @@ class AddonClient(rawBaseUrl: String) {
         runCatching { json.decodeFromString<T>(body(url)) }
             .onFailure { failure ->
                 if (failure is CancellationException) throw failure
-                // A miss is not worth a line. Everything else is: this is the
-                // only place that knows why an addon didn't answer.
-                if (failure !is AddonNotFound) {
-                    TrackLog.w(TAG, "  ✗ addon call failed ${redact(url)}: ${failure.message}")
+                // A miss or already-logged access-denied circuit break is not worth repeating.
+                if (failure !is AddonNotFound && failure !is AddonAccessDenied) {
+                    TrackLog.w(TAG, "  ✗ addon call failed ${logUrl(url)}: ${failure.message}")
                 }
             }
 
@@ -310,6 +336,9 @@ class AddonClient(rawBaseUrl: String) {
      * to log as a fault.
      */
     private suspend fun body(url: String): String = withContext(Dispatchers.IO) {
+        if (isAccessDenied) {
+            throw AddonAccessDenied(accessDeniedReason ?: "HTTP 403")
+        }
         var attempt = 0
         while (true) {
             (quietUntilMs - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it) }
@@ -322,16 +351,34 @@ class AddonClient(rawBaseUrl: String) {
             val wait = client.newCall(request).execute().use { response ->
                 when {
                     response.isSuccessful ->
-                        return@withContext response.body?.string()?.takeIf { it.isNotBlank() }
+                        return@withContext response.body.string().takeIf { it.isNotBlank() }
                             ?: throw AddonException("Empty response")
                     response.code == 404 -> throw AddonNotFound()
+                    response.code == 401 || response.code == 403 -> {
+                        val serverDetail = extractErrorDetail(response.body.string())
+                        val message = if (serverDetail != null) {
+                            "HTTP ${response.code} — $serverDetail"
+                        } else {
+                            "HTTP ${response.code}"
+                        }
+                        val firstTrip = synchronized(accessDeniedLock) {
+                            val alreadyTripped = isAccessDenied
+                            accessDeniedReason = message
+                            accessDeniedUntilMs = System.currentTimeMillis() + ACCESS_DENIED_COOLDOWN_MS
+                            !alreadyTripped
+                        }
+                        if (firstTrip) {
+                            TrackLog.w(
+                                TAG,
+                                "  ✗ addon access rejected ${logUrl(url)}: $message (pausing requests for ${ACCESS_DENIED_COOLDOWN_MS / 60_000}m)",
+                            )
+                        }
+                        throw AddonAccessDenied(message)
+                    }
                     // A 5xx is a server having a bad minute and will be tried
                     // again on the next track; a 4xx is this app asking for
                     // something it will never be given — a wrong URL, a token
                     // that has expired — and no amount of retrying fixes it.
-                    // The sources screen renders the two differently, and
-                    // painting a transient outage as a configuration error
-                    // sends people to re-paste a URL that was always correct.
                     response.code >= 500 -> throw AddonUnavailable("HTTP ${response.code}")
                     response.code != 429 -> throw AddonException("HTTP ${response.code}")
                     attempt >= MAX_RETRIES -> throw AddonUnavailable("This addon is rate limiting Vibe Music")
@@ -344,6 +391,14 @@ class AddonClient(rawBaseUrl: String) {
         // Unreachable: every path out of the loop returns or throws.
         @Suppress("UNREACHABLE_CODE")
         throw AddonException("unreachable")
+    }
+
+    private fun extractErrorDetail(rawBody: String?): String? {
+        val snippet = rawBody?.trim()?.take(512)?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            val obj = json.parseToJsonElement(snippet).jsonObject
+            (obj["error"] ?: obj["message"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 
     /** How long to wait after a 429, from the header when it sent one. */
@@ -366,6 +421,8 @@ class AddonClient(rawBaseUrl: String) {
         searches.clear()
         streams.clear()
         quietUntilMs = 0L
+        accessDeniedUntilMs = 0L
+        accessDeniedReason = null
     }
 
     /**
@@ -380,6 +437,8 @@ class AddonClient(rawBaseUrl: String) {
     fun clearCompletedTrackCalls() {
         searches.clearCompleted()
         streams.clearCompleted()
+        accessDeniedUntilMs = 0L
+        accessDeniedReason = null
     }
 
     /** Parts joined length-prefixed, so no byte a part may contain can act as a delimiter. */
@@ -473,6 +532,7 @@ class AddonClient(rawBaseUrl: String) {
         private const val MAX_RETRIES = 2
         private const val BACKOFF_BASE_MS = 500L
         private const val BACKOFF_CAP_MS = 8_000L
+        private const val ACCESS_DENIED_COOLDOWN_MS = 15 * 60 * 1000L
 
         private val USER_AGENT = "Vibe Music/v${com.music.vibe.BuildConfig.VERSION_NAME}"
 
@@ -510,7 +570,13 @@ class AddonClient(rawBaseUrl: String) {
  * [SourceHealth.Rejected][com.music.vibe.data.sources.SourceHealth.Rejected],
  * with a line fit to show a user.
  */
-class AddonException(message: String) : Exception(message)
+open class AddonException(message: String) : Exception(message)
+
+/**
+ * The addon explicitly refused access (HTTP 401/403 — revoked key, disabled
+ * account, or blocked client). Trips a cooldown circuit breaker in [AddonClient].
+ */
+class AddonAccessDenied(message: String) : AddonException(message)
 
 /**
  * The addon is momentarily not answering — down, overloaded, rate limiting.

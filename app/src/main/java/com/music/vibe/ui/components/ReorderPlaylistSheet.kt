@@ -214,7 +214,12 @@ private fun ReorderableSongList(order: MutableList<Song>, enabled: Boolean) {
     }
 
     LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
-        itemsIndexed(order, key = { _, song -> song.setVideoId ?: song.videoId }) { _, song ->
+        val animatePlacement = held != null || order.size <= 32
+        itemsIndexed(
+            items = order,
+            key = { _, song -> song.setVideoId ?: song.videoId },
+            contentType = { _, _ -> "reorder_playlist_row" },
+        ) { _, song ->
             val key = song.setVideoId ?: song.videoId
             val dragging = held == key
             val start: () -> Unit = {
@@ -235,7 +240,7 @@ private fun ReorderableSongList(order: MutableList<Song>, enabled: Boolean) {
                 modifier = Modifier
                     .zIndex(if (dragging) 1f else 0f)
                     .graphicsLayer { translationY = if (dragging) offset else 0f }
-                    .then(if (dragging) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)),
+                    .then(if (dragging || !animatePlacement) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)),
             )
         }
         item(key = "reorder-footer") { Spacer(Modifier.height(24.dp)) }

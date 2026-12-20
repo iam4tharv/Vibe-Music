@@ -65,7 +65,13 @@ object RemoteArtworkStore {
                 }
             }
         }
-        return runCatching { job.await() }.getOrNull()?.also { memory[key] = it }
+        return try {
+            job.await()?.also { memory[key] = it }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private suspend fun extractAndStore(context: Context, song: Song, key: String): String? =

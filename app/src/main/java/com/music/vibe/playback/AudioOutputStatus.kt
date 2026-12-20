@@ -240,7 +240,12 @@ object AudioOutputStatus {
             else -> TransportType.AUDIO_TRACK
         }
 
-        val fallback = requestedPcmMode == OutputPcmMode.FLOAT_32 && !floatEnabled
+        val supportsRequestedHighRes = floatEnabled ||
+            directSupport?.supportsPcm32 == true ||
+            directSupport?.supportsPcm24 == true ||
+            isBitPerfectApi ||
+            isDirectUsbViable
+        val fallback = requestedPcmMode == OutputPcmMode.FLOAT_32 && !supportsRequestedHighRes
         val (reason, detail) = when {
             isBitPerfectApi || isDirectUsbViable -> Pair(FallbackReason.NONE, null)
             computedRouteKind == AudioRouting.Kind.PHONE && fallback ->
@@ -248,14 +253,14 @@ object AudioOutputStatus {
             computedRouteKind == AudioRouting.Kind.USB && fallback ->
                 Pair(
                     if (directUsbProbe?.isViable == false) FallbackReason.DIRECT_USB_UNAVAILABLE else FallbackReason.ROUTE_LIMITATION,
-                    directUsbProbe?.diagnosticReason ?: "USB route does not advertise Float32 output",
+                    directUsbProbe?.diagnosticReason ?: "USB route does not advertise high-res or Float32 output",
                 )
             computedRouteKind == AudioRouting.Kind.BLUETOOTH && fallback -> {
                 val btCode = bluetoothTelemetry?.codecName?.let { " ($it)" }.orEmpty()
                 Pair(FallbackReason.ROUTE_LIMITATION, "Bluetooth route$btCode does not advertise Float32 output")
             }
             fallback ->
-                Pair(FallbackReason.ROUTE_LIMITATION, "${computedRouteKind.name} route does not advertise Float32")
+                Pair(FallbackReason.ROUTE_LIMITATION, "${computedRouteKind.name} route does not advertise high-res or Float32")
             else ->
                 Pair(FallbackReason.NONE, null)
         }
@@ -377,12 +382,21 @@ object AudioOutputStatus {
     }
 
     fun publishAudioTrack(encoding: Int, sampleRateHz: Int, bufferSize: Int? = null) {
-        val isFloat = encoding == AudioFormat.ENCODING_PCM_FLOAT
-        val baseSnapshot = current.value.copy(
+        val snap = current.value
+        val isHighResOrFloat = encoding == AudioFormat.ENCODING_PCM_FLOAT ||
+            encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
+            encoding == AudioFormat.ENCODING_PCM_32BIT
+        val intentionalDirect16 = encoding == AudioFormat.ENCODING_PCM_16BIT &&
+            snap.negotiationResult?.output?.let {
+                it.encoding == PcmEncoding.PCM_16BIT && it.fallbackReason == FallbackReason.NONE
+            } == true
+        val baseSnapshot = snap.copy(
             actualEncoding = encoding,
             actualSampleRateHz = sampleRateHz,
-            bufferSize = bufferSize ?: current.value.bufferSize,
-            floatFallback = current.value.requestedPcmMode == OutputPcmMode.FLOAT_32 && !isFloat,
+            bufferSize = bufferSize ?: snap.bufferSize,
+            floatFallback = snap.requestedPcmMode == OutputPcmMode.FLOAT_32 &&
+                !isHighResOrFloat &&
+                !intentionalDirect16,
         )
         current.value = evaluateActualPath(baseSnapshot)
     }
@@ -398,6 +412,7 @@ object AudioOutputStatus {
                 directPlaybackRejected = false,
                 directPlaybackSelected = false,
                 systemMixerRateHz = null,
+                halFormat = null,
             )
         }
 
@@ -412,6 +427,7 @@ object AudioOutputStatus {
                 directPlaybackRejected = false,
                 directPlaybackSelected = true,
                 systemMixerRateHz = null,
+                halFormat = null,
             )
         }
 
@@ -486,11 +502,20 @@ object AudioOutputStatus {
                 }
                 val usbEndpointStr = "$usbEnc / $maxUsbRate Hz"
 
+                val encodingVerifiedDirect = when (encoding) {
+                    AudioFormat.ENCODING_PCM_FLOAT -> directSupport?.supportsFloat == true
+                    AudioFormat.ENCODING_PCM_32BIT -> directSupport?.supportsPcm32 == true
+                    AudioFormat.ENCODING_PCM_24BIT_PACKED -> directSupport?.supportsPcm24 == true
+                    AudioFormat.ENCODING_PCM_16BIT -> directSupport?.supportsPcm16 == true || directSupported
+                    null -> directSupported
+                    else -> directSupported
+                }
+
                 val isGenuineDirect = requestedDirect &&
                     directSupported &&
                     sampleRateSupported &&
                     encodingSupported &&
-                    (!isFloatPcm || directSupport?.supportsFloat == true)
+                    encodingVerifiedDirect
 
                 if (isGenuineDirect) {
                     snapshot.copy(

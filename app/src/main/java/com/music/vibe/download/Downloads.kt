@@ -9,6 +9,7 @@ import com.music.vibe.data.DebugLog as Log
 import androidx.core.content.ContextCompat
 import com.music.vibe.data.innertube.StreamResolver
 import com.music.vibe.data.model.Song
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import com.music.vibe.data.settings.AppSettings
 import com.music.vibe.data.settings.DownloadQuality
 import com.music.vibe.data.sources.SourceResolver
@@ -1496,7 +1497,30 @@ object Downloads {
      *   a mid-download refusal and has to ask for the same rung it started on.
      */
     private suspend fun routeFor(context: Context, track: Song, quality: DownloadQuality): Route {
-        fromSources(track, quality)?.let { (stream, storable) ->
+        if (track.videoId.startsWith("http://") || track.videoId.startsWith("https://")) {
+            val cleanPath = track.videoId.substringBefore('?').lowercase()
+            val ext = when {
+                cleanPath.endsWith(".m4a") || cleanPath.endsWith(".mp4") -> "m4a"
+                cleanPath.endsWith(".ogg") || cleanPath.endsWith(".opus") -> "ogg"
+                else -> "mp3"
+            }
+            val mime = when (ext) {
+                "m4a" -> "audio/mp4"
+                "ogg" -> "audio/ogg"
+                else -> "audio/mpeg"
+            }
+            return Route(
+                extension = ext,
+                mimeType = mime,
+                describe = "Direct audio stream ($ext)",
+                downloadFormat = ext.uppercase(),
+                taggable = ext == "mp3" || ext == "m4a",
+                write = { sink, onProgress ->
+                    Downloader.fetchDirect(track.videoId, emptyMap(), sink, onProgress)
+                },
+            )
+        }
+        if (!track.isPodcastOrAudiobook) fromSources(track, quality)?.let { (stream, storable) ->
             // A manifest is an index, not audio. Whichever kind it is, fetching
             // it as a file writes the index into something named `.flac` —
             // which is exactly what a `.mpd` did until [OfflineDash] existed:
@@ -1642,21 +1666,33 @@ object Downloads {
     }
 
     /**
-     * A failure a user can read. The message on an [error] raised in this
-     * package is already written for them; anything else is a network fault
-     * with a class name for a message.
-     *
-     * [IllegalArgumentException] is in here because of one that wasn't: the
-     * media store throws it for a MIME type it won't accept, and for a while
-     * every download on this device failed that way and reported itself as a
-     * connection problem. The message it carries is not written for a user, but
-     * `Unsupported MIME type audio/webm` at least sends someone looking in the
-     * right direction.
+     * Translates technical download exceptions into clear, user-friendly
+     * explanations while raw details stay in the diagnostic log.
      */
-    private fun Exception.friendly(): String = when {
-        (this is IllegalStateException || this is IllegalArgumentException) &&
-            !message.isNullOrBlank() -> message!!
-        else -> "Download failed — check your connection"
+    internal fun Exception.friendly(): String {
+        val raw = message?.trim().orEmpty()
+        val lower = raw.lowercase()
+        return when {
+            lower.contains("unsupported mime type") ->
+                "Audio format isn't supported by system storage — try choosing a custom download folder"
+            lower.contains("enospc") || lower.contains("no space left") || lower.contains("not enough space") ->
+                "Not enough storage space to save this track"
+            this is SecurityException || lower.contains("permission") || lower.contains("read-only") ->
+                "Storage permission expired — please reselect your download folder in Settings"
+            lower.contains("could not create") || lower.contains("could not open") || lower.contains("incomplete write") ->
+                "Could not save file to your download folder — check folder access or storage space"
+            lower.contains("nothing to download") || lower.contains("no playable stream") || lower.contains("no stream") ->
+                "Track stream is currently unavailable"
+            lower.contains("http 403") || lower.contains("http 429") ->
+                "Source temporarily rejected the download — please try again shortly"
+            (this is IllegalStateException || this is IllegalArgumentException) &&
+                raw.isNotBlank() &&
+                !raw.contains("java.") &&
+                !raw.contains("android.") &&
+                !lower.contains("mime") ->
+                raw
+            else -> "Download failed — check your connection"
+        }
     }
 
     /**

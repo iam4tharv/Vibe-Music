@@ -39,7 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 object YtMusicRepository {
 
     private const val TAG = "VibeMusic"
-    private const val MAX_MOOD_GENRE_SHELF_CACHE = 16
+    private const val MAX_MOOD_GENRE_SHELF_CACHE = 4
     private val moodGenreShelfCache = ConcurrentHashMap<String, List<HomeShelf>>()
     private val moodGenreArtCache = ConcurrentHashMap<String, String>()
     // Includes unchanged video fallbacks as well as successful matches. The
@@ -317,14 +317,23 @@ object YtMusicRepository {
         }
     }
 
-    /** A category card borrows the first real cover from the playlists it opens. */
+    /** Returns a cached thumbnail URL for a mood/genre category without hitting the network. */
+    fun cachedMoodGenreArtwork(browseId: String, params: String?): String? =
+        moodGenreArtCache["$browseId:${params.orEmpty()}"]
+
+    /** A category card borrows the first real cover from the playlists it opens, caching only the art URL. */
     suspend fun moodGenreArtwork(browseId: String, params: String?): Result<String?> {
         val key = "$browseId:${params.orEmpty()}"
         moodGenreArtCache[key]?.let { return Result.success(it) }
-        return moodGenreShelves(browseId, params).map { shelves ->
-            shelves.asSequence().flatMap { it.items.asSequence() }
+        moodGenreShelfCache[key]?.let { cached ->
+            val art = cached.asSequence().flatMap { it.items.asSequence() }
                 .mapNotNull(ShelfItem::thumbnailUrl)
                 .firstOrNull()
+                ?.also { moodGenreArtCache.putIfAbsent(key, it) }
+            return Result.success(art)
+        }
+        return call("mood-genre-art:$browseId") {
+            Innertube.browseFirstThumbnailUrl(browseId, params)
                 ?.also { art -> moodGenreArtCache.putIfAbsent(key, art) }
         }
     }
@@ -751,7 +760,7 @@ object YtMusicRepository {
             // One response can name the same track twice — an album page that
             // also carries a "you might also like" shelf, say. Collecting into a
             // map used to take care of that; paging by hand means saying so.
-            songs = InnertubeParser.collectSongsDeep(response).distinctBy { it.videoId },
+            songs = InnertubeParser.collectSongsDeep(response, InnertubeParser.podcastShow(response)).distinctBy { it.videoId },
             continuation = InnertubeParser.continuationToken(response),
             library = library,
             header = header,
@@ -851,6 +860,9 @@ object YtMusicRepository {
     /** Saved and own playlists; also what the "add to playlist" picker lists. */
     private const val LIBRARY_PLAYLISTS = "FEmusic_liked_playlists"
 
+    /** Subscribed podcast shows on YouTube Music. */
+    private const val LIBRARY_PODCASTS = "FEmusic_library_non_music_audio_list"
+
     /**
      * What the playlists shelf is called in a [LibraryPage].
      *
@@ -868,6 +880,7 @@ object YtMusicRepository {
         "Albums" to "FEmusic_liked_albums",
         "Artists" to "FEmusic_library_corpus_track_artists",
         "Subscriptions" to "FEmusic_library_corpus_artists",
+        "Podcasts" to LIBRARY_PODCASTS,
     )
 
     // ---- Writes -------------------------------------------------------------
@@ -931,6 +944,33 @@ object YtMusicRepository {
      */
     suspend fun libraryPlaylists(): Result<List<ShelfItem>> = call("libraryPlaylists") {
         InnertubeParser.parseLibraryItems(Innertube.browse(LIBRARY_PLAYLISTS))
+            .let(::withoutYoutubeEpisodesForLater)
+    }
+
+    /**
+     * YouTube Music's own "Episodes for later", dropped from every feed so it
+     * does not collide with our local Episodes for later shelf.
+     */
+    internal fun withoutYoutubeEpisodesForLater(items: List<ShelfItem>): List<ShelfItem> =
+        items.filterNot { item ->
+            item.browseId?.startsWith("VLSE") == true ||
+                item.title.trim().equals("Episodes for later", ignoreCase = true)
+        }
+
+    /**
+     * The podcast shows the account follows, as library cards.
+     */
+    suspend fun podcastShows(): Result<List<ShelfItem>> = call("podcastShows") {
+        InnertubeParser.parseLibraryItems(Innertube.browse(LIBRARY_PODCASTS))
+            .let(::withoutYoutubeEpisodesForLater)
+    }
+
+    /**
+     * One show's episodes, credited to the show.
+     */
+    suspend fun podcastEpisodes(browseId: String): Result<List<Song>> = call("podcastEpisodes") {
+        val response = Innertube.browse(browseId)
+        InnertubeParser.collectSongsDeep(response, InnertubeParser.podcastShow(response))
     }
 
     /** Creates a playlist, optionally seeded with [videoIds]; returns its id. */
@@ -1030,6 +1070,15 @@ object YtMusicRepository {
                     runCatching { songsPaged(playlistId) }.getOrNull()
                 }
             }
+            val fallbackStatsDeferred = if (page.monthlyListenerCount == null) {
+                async {
+                    runCatching {
+                        InnertubeParser.parseArtistHeaderStats(Innertube.browseAndroidMusic(browseId))
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
             val shelvesDeferred = page.sections.map { shelf ->
                 async {
                     val moreBrowseId = shelf.moreBrowseId
@@ -1049,8 +1098,14 @@ object YtMusicRepository {
             }
             val fullSongs = fullSongsDeferred.await()
             val fullShelves = shelvesDeferred.awaitAll()
+            val fallbackStats = fallbackStatsDeferred?.await()
             val resolvedSongs = if (!fullSongs.isNullOrEmpty()) fullSongs else page.songs
-            page.copy(songs = resolvedSongs, sections = fullShelves)
+            page.copy(
+                songs = resolvedSongs,
+                sections = fullShelves,
+                monthlyListenerCount = page.monthlyListenerCount ?: fallbackStats?.first,
+                subscriberCountText = page.subscriberCountText ?: fallbackStats?.second,
+            )
         }
     }
 

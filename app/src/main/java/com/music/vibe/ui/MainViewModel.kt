@@ -32,6 +32,10 @@ import com.music.vibe.auth.CapturedSession
 import com.music.vibe.auth.WebSessionMode
 import com.music.vibe.data.model.Account
 import com.music.vibe.data.model.AccountChannel
+import com.music.vibe.data.audiobook.Audiobook
+import com.music.vibe.data.audiobook.AudiobookChapter
+import com.music.vibe.data.audiobook.LibriVox
+import com.music.vibe.data.model.BrowseItem
 import com.music.vibe.data.model.BrowseType
 import com.music.vibe.data.model.DetailPage
 import com.music.vibe.data.model.HomeChip
@@ -53,9 +57,16 @@ import com.music.vibe.data.model.UiState
 import com.music.vibe.data.model.UserPlaylist
 import com.music.vibe.data.model.SearchHistoryEntity
 import com.music.vibe.data.model.EntityType
+import com.music.vibe.data.model.isPodcastOrAudiobook
+import com.music.vibe.data.podcast.ItunesPodcasts
+import com.music.vibe.data.podcast.ItunesShow
+import com.music.vibe.data.podcast.PodcastShelfCache
+import com.music.vibe.data.settings.MediaProgress
+import com.music.vibe.data.settings.PodcastLibrary
 import com.music.vibe.data.settings.SearchHistory
 import com.music.vibe.download.Downloads
 import android.util.LruCache
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -75,6 +86,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -144,6 +156,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _explore = MutableStateFlow<UiState<List<MoodGenreSection>>>(UiState.Loading)
     val explore: StateFlow<UiState<List<MoodGenreSection>>> = _explore.asStateFlow()
+
+    /** Serializes mood/genre artwork browse fetches so at most one large payload sits on the heap at once. */
+    private val moodGenreArtworkSemaphore = Semaphore(MOOD_GENRE_ARTWORK_CONCURRENCY)
+    private val moodGenreArtworkJobs = ConcurrentHashMap<String, Job>()
+    private val moodGenreArtworkAttempted = ConcurrentHashMap.newKeySet<String>()
+    private val exploreLoadGeneration = AtomicLong(0L)
 
     private val _selectedMoodGenre = MutableStateFlow<MoodGenre?>(null)
     val selectedMoodGenre: StateFlow<MoodGenre?> = _selectedMoodGenre.asStateFlow()
@@ -354,7 +372,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         durationMs: Long,
         album: String? = null,
         localUri: String? = null,
+        skipLyrics: Boolean = false,
     ) {
+        if (skipLyrics || videoId.startsWith("http://") || videoId.startsWith("https://")) {
+            lyricsJob?.cancel()
+            _lyrics.value = null
+            _lyricsSource.value = null
+            _lyricsChecked.value = true
+            return
+        }
         val sources = if (AppSettings.syncedLyrics.value) {
             AppSettings.lyricsSources.value
         } else {
@@ -524,6 +550,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _lyrics.value = result.lines
         _lyricsSource.value = result.source
         _lyricsChecked.value = true
+        currentLyricsRequest?.let { req ->
+            if (result.lines.isNotEmpty()) {
+                com.music.vibe.data.bestpart.BestParts.refine(
+                    song = Song(
+                        videoId = req.videoId,
+                        title = req.title,
+                        artist = req.artist,
+                        thumbnailUrl = null,
+                        albumName = req.album,
+                    ),
+                    lines = result.lines,
+                    durationMs = req.durationMs,
+                    positionMs = { 0L },
+                )
+            }
+        }
     }
 
     private val _account = MutableStateFlow<Account?>(null)
@@ -568,6 +610,347 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _library = MutableStateFlow<UiState<LibraryPage>>(UiState.Loading)
     val library: StateFlow<UiState<LibraryPage>> = _library.asStateFlow()
+
+    private val _podcasts = MutableStateFlow<UiState<List<ShelfItem>>>(UiState.Loading)
+    val podcasts: StateFlow<UiState<List<ShelfItem>>> = _podcasts.asStateFlow()
+
+    private val _podcastSections = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
+    val podcastSections: StateFlow<UiState<List<HomeShelf>>> = _podcastSections.asStateFlow()
+
+    private var podcastSectionsLoaded = false
+
+    /** All iTunes shows fetched so far, keyed by collectionId. */
+    private val itunesShows = ConcurrentHashMap<String, ItunesShow>()
+
+    private val _itunesShow = MutableStateFlow<ItunesShow?>(null)
+    val itunesShow: StateFlow<ItunesShow?> = _itunesShow.asStateFlow()
+
+    fun itunesShow(collectionId: String): ItunesShow? =
+        itunesShows[collectionId] ?: PodcastLibrary.showInfo(collectionId)?.also {
+            itunesShows[collectionId] = it
+        }
+
+    private val _itunesEpisodes = MutableStateFlow<UiState<List<Song>>>(UiState.Loading)
+    val itunesEpisodes: StateFlow<UiState<List<Song>>> = _itunesEpisodes.asStateFlow()
+
+    private var openItunesCollectionId: String? = null
+
+    fun openItunesPodcast(collectionId: String) {
+        openItunesCollectionId = collectionId
+        _itunesShow.value = itunesShow(collectionId)
+        _itunesEpisodes.value = UiState.Loading
+        viewModelScope.launch {
+            val show = itunesShow(collectionId) ?: runCatching {
+                ItunesPodcasts.lookup(collectionId)
+            }.getOrNull()?.also {
+                itunesShows[collectionId] = it
+            }
+            _itunesShow.value = show
+            if (show == null || show.feedUrl.isBlank()) {
+                _itunesEpisodes.value = UiState.Error(text(R.string.failed))
+                return@launch
+            }
+            recordRecentShow(show)
+            _itunesEpisodes.value = runCatching {
+                ItunesPodcasts.episodes(show)
+            }.fold(
+                onSuccess = { episodes ->
+                    if (episodes.isEmpty()) UiState.Error(text(R.string.podcast_episodes_empty))
+                    else UiState.Success(episodes)
+                },
+                onFailure = { UiState.Error(it.friendly()) },
+            )
+        }
+    }
+
+    fun closeItunesPodcast() {
+        openItunesCollectionId = null
+        _itunesShow.value = null
+    }
+
+    fun reloadItunesEpisodes() {
+        openItunesCollectionId?.let(::openItunesPodcast)
+    }
+
+    // ---- Podcast user shelves: continue listening, liked, episodes for later ----
+
+    private val _podcastShelfVersion = MutableStateFlow(0)
+
+    private fun refreshPodcastShelves() {
+        _podcastShelfVersion.value += 1
+    }
+
+    fun toggleLikedShow(show: ItunesShow) {
+        PodcastLibrary.toggleLikedShow(show)
+        itunesShows[show.collectionId] = show
+        refreshPodcastShelves()
+    }
+
+    fun isLikedShow(collectionId: String): Boolean {
+        _podcastShelfVersion.value
+        return PodcastLibrary.isLikedShow(collectionId)
+    }
+
+    fun toggleEpisodeLater(song: Song) {
+        PodcastLibrary.toggleEpisodeLater(song)
+        refreshPodcastShelves()
+    }
+
+    fun isEpisodeLater(videoId: String): Boolean {
+        _podcastShelfVersion.value
+        return PodcastLibrary.isEpisodeLater(videoId)
+    }
+
+    fun removeLaterEpisode(videoId: String) {
+        PodcastLibrary.removeLaterEpisode(videoId)
+        refreshPodcastShelves()
+    }
+
+    fun toggleEpisodeLiked(song: Song) {
+        PodcastLibrary.toggleEpisodeLiked(song)
+        refreshPodcastShelves()
+    }
+
+    fun isEpisodeLiked(videoId: String): Boolean {
+        _podcastShelfVersion.value
+        return PodcastLibrary.isEpisodeLiked(videoId)
+    }
+
+    fun removeRecentEpisode(videoId: String) {
+        PodcastLibrary.removeRecentEpisode(videoId)
+        refreshPodcastShelves()
+    }
+
+    fun removeContinueListening(videoId: String) {
+        removeRecentEpisode(videoId)
+    }
+
+    fun playedEpisodes(): List<Song> {
+        _podcastShelfVersion.value
+        return PodcastLibrary.recentEpisodes().map { it.toRecentSong() }
+    }
+
+    fun isEpisodeInContinueListening(videoId: String): Boolean {
+        _podcastShelfVersion.value
+        return PodcastLibrary.recentEpisodes().any { it.optString("url") == videoId }
+    }
+
+    fun lastListenedEpisode(): Song? {
+        _podcastShelfVersion.value
+        return PodcastLibrary.recentEpisodes().firstOrNull()?.toRecentSong()
+    }
+
+    fun recordRecentShow(show: ItunesShow) {
+        PodcastLibrary.recordRecentShow(
+            collectionId = show.collectionId,
+            name = show.name,
+            artwork = show.artworkUrl,
+            feedUrl = show.feedUrl,
+        )
+        itunesShows[show.collectionId] = show
+        refreshPodcastShelves()
+    }
+
+    fun recordPodcastPlay(song: Song) {
+        val currentShow = openItunesCollectionId?.let { itunesShow(it) }
+        PodcastLibrary.recordRecentEpisode(
+            collectionId = currentShow?.collectionId ?: openItunesCollectionId.orEmpty(),
+            showName = currentShow?.name ?: song.artist,
+            artwork = song.thumbnailUrl ?: currentShow?.artworkUrl,
+            feedUrl = currentShow?.feedUrl,
+            song = song,
+        )
+        refreshPodcastShelves()
+    }
+
+    private fun org.json.JSONObject.toLikedShowShelfItem(): ShelfItem {
+        val collectionId = optString("collectionId")
+        val name = optString("name")
+        val artist = optString("artist")
+        val artwork = optString("artwork").takeIf { it.isNotBlank() }
+        val feedUrl = optString("feedUrl")
+        if (collectionId.isNotBlank() && feedUrl.isNotBlank()) {
+            itunesShows.putIfAbsent(
+                collectionId,
+                ItunesShow(
+                    collectionId = collectionId,
+                    name = name,
+                    artist = artist,
+                    artworkUrl = artwork,
+                    feedUrl = feedUrl,
+                    genre = null,
+                    trackCount = 0,
+                ),
+            )
+        }
+        return ShelfItem(
+            title = name,
+            subtitle = artist,
+            thumbnailUrl = artwork,
+            videoId = null,
+            browseId = "itunes:$collectionId",
+        )
+    }
+
+    private fun org.json.JSONObject.toRecentEpisodeShelfItem(): ShelfItem {
+        val url = optString("url")
+        val title = optString("title")
+        val show = optString("show")
+        val artwork = optString("artwork").takeIf { it.isNotBlank() }
+        val collectionId = optString("collectionId").takeIf { it.isNotBlank() }
+        return ShelfItem(
+            title = title,
+            subtitle = show,
+            thumbnailUrl = artwork,
+            videoId = url,
+            browseId = collectionId?.let { "itunes:$it" },
+        )
+    }
+
+    private fun org.json.JSONObject.toRecentSong(): Song = Song(
+        videoId = optString("url"),
+        title = optString("title"),
+        artist = optString("show"),
+        thumbnailUrl = optString("artwork").takeIf { it.isNotBlank() },
+    )
+
+    private fun Song.toEpisodeShelfItem(): ShelfItem = ShelfItem(
+        title = title,
+        subtitle = listOfNotNull(
+            artist.takeIf { it.isNotBlank() },
+            publishedDate?.takeIf { it.isNotBlank() },
+            durationText?.takeIf { it.isNotBlank() },
+        ).joinToString(" · "),
+        thumbnailUrl = thumbnailUrl,
+        videoId = videoId,
+        browseId = null,
+    )
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val podcastContinueShelf: StateFlow<HomeShelf?> = _podcastShelfVersion.mapLatest {
+        val episodes = PodcastLibrary.recentEpisodes().take(6).map { it.toRecentEpisodeShelfItem() }
+        if (episodes.isEmpty()) null
+        else HomeShelf(title = text(R.string.continue_listening), items = episodes)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val continueListeningEpisodes: StateFlow<List<Song>> = _podcastShelfVersion.mapLatest {
+        PodcastLibrary.recentEpisodes().map { it.toRecentSong() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val podcastLikedShelf: StateFlow<HomeShelf?> = _podcastShelfVersion.mapLatest {
+        val liked = PodcastLibrary.likedShows().map { it.toLikedShowShelfItem() }
+        if (liked.isEmpty()) null
+        else HomeShelf(title = text(R.string.liked_podcasts), items = liked)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val podcastLaterShelf: StateFlow<HomeShelf?> = _podcastShelfVersion.mapLatest {
+        val later = PodcastLibrary.laterEpisodes().map { it.toEpisodeShelfItem() }
+        if (later.isEmpty()) null
+        else HomeShelf(title = text(R.string.episodes_for_later), items = later)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _podcastQuery = MutableStateFlow("")
+    val podcastQuery: StateFlow<String> = _podcastQuery.asStateFlow()
+
+    private val _podcastSearchResults = MutableStateFlow<UiState<List<ShelfItem>>>(UiState.Success(emptyList()))
+    val podcastSearchResults: StateFlow<UiState<List<ShelfItem>>> = _podcastSearchResults.asStateFlow()
+
+    private var itunesSearchJob: Job? = null
+
+    fun onPodcastQueryChange(query: String) {
+        _podcastQuery.value = query
+        itunesSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _podcastSearchResults.value = UiState.Success(emptyList())
+            return
+        }
+        _podcastSearchResults.value = UiState.Loading
+        itunesSearchJob = viewModelScope.launch {
+            delay(250)
+            _podcastSearchResults.value = runCatching {
+                ItunesPodcasts.search(trimmed, limit = 25)
+            }.fold(
+                onSuccess = { shows ->
+                    shows.forEach { itunesShows[it.collectionId] = it }
+                    UiState.Success(shows.map { it.toShelfItem() })
+                },
+                onFailure = { UiState.Error(it.friendly()) },
+            )
+        }
+    }
+
+    fun submitPodcastSearch() {
+        onPodcastQueryChange(_podcastQuery.value)
+    }
+
+    // ---- Audiobooks (LibriVox via Internet Archive) ----
+
+    private val _audiobooks = MutableStateFlow<UiState<List<Audiobook>>>(UiState.Loading)
+    val audiobooks: StateFlow<UiState<List<Audiobook>>> = _audiobooks.asStateFlow()
+
+    private val _audiobookChapters = MutableStateFlow<UiState<List<AudiobookChapter>>>(UiState.Loading)
+    val audiobookChapters: StateFlow<UiState<List<AudiobookChapter>>> = _audiobookChapters.asStateFlow()
+
+    private var audiobooksLoaded = false
+    private var audiobookSearchJob: Job? = null
+
+    fun loadAudiobooks(query: String? = null) {
+        audiobookSearchJob?.cancel()
+        val trimmed = query?.trim().orEmpty()
+        if (trimmed.isEmpty() && audiobooksLoaded && _audiobooks.value is UiState.Success) return
+        _audiobooks.value = UiState.Loading
+        audiobookSearchJob = viewModelScope.launch {
+            if (trimmed.isNotEmpty()) delay(250)
+            _audiobooks.value = runCatching {
+                LibriVox.books(limit = 40, title = trimmed.takeIf { it.isNotEmpty() })
+            }.fold(
+                onSuccess = { books ->
+                    if (trimmed.isEmpty()) audiobooksLoaded = true
+                    if (books.isEmpty()) UiState.Error(text(R.string.audiobooks_empty))
+                    else UiState.Success(books)
+                },
+                onFailure = { UiState.Error(it.friendly()) },
+            )
+        }
+    }
+
+    fun openAudiobook(book: Audiobook) {
+        _audiobookChapters.value = UiState.Loading
+        viewModelScope.launch {
+            _audiobookChapters.value = runCatching {
+                LibriVox.chapters(book.id)
+            }.fold(
+                onSuccess = { chapters ->
+                    if (chapters.isEmpty()) UiState.Error(text(R.string.audiobooks_empty))
+                    else UiState.Success(chapters)
+                },
+                onFailure = { UiState.Error(it.friendly()) },
+            )
+        }
+    }
+
+    fun closeAudiobook() {
+        _audiobookChapters.value = UiState.Loading
+    }
+
+    fun reloadAudiobookChapters(bookId: String) {
+        val current = (_audiobooks.value as? UiState.Success)?.data?.firstOrNull { it.id == bookId }
+            ?: Audiobook(
+                id = bookId,
+                title = "",
+                author = "",
+                coverUrl = "https://archive.org/services/img/$bookId",
+                language = null,
+                totalSeconds = null,
+                sectionCount = 0,
+                genres = emptyList(),
+            )
+        openAudiobook(current)
+    }
 
     private val listenerCache = mutableMapOf<String, ListenerSnapshot>()
 
@@ -1636,6 +2019,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startSuggestPipeline()
         startTypeaheadMediaPipeline()
         loadHome()
+        publishCachedPodcastSections()
+        ensurePodcastSectionsFetched()
         if (_signedIn.value) {
             loadAccount()
             viewModelScope.launch {
@@ -1753,7 +2138,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var exploreLoadedOnce = false
-    private var moodGenreArtJob: Job? = null
 
     /** Call when the explore tab becomes visible. */
     fun onExploreShown() {
@@ -1799,7 +2183,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * as one flag: a pull on Library while Home is still refreshing in the
      * background shouldn't leave the wrong tab showing a loader.
      */
-    enum class Feed { HOME, EXPLORE, LIBRARY }
+    enum class Feed { HOME, EXPLORE, PODCASTS, LIBRARY }
 
     private val _refreshing = MutableStateFlow(emptySet<Feed>())
     val refreshing: StateFlow<Set<Feed>> = _refreshing.asStateFlow()
@@ -1819,11 +2203,116 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             when (feed) {
                 Feed.HOME -> refreshHome(identity)
                 Feed.EXPLORE -> fetchExplore()
+                Feed.PODCASTS -> {
+                    fetchPodcastSections()
+                    if (_signedIn.value) fetchPodcasts(identity)
+                }
                 Feed.LIBRARY -> fetchLibrary(identity)
             }
             _refreshing.value = _refreshing.value - feed
         }
     }
+
+    fun ensurePodcastsLoaded() {
+        publishCachedPodcastSections()
+        if (!podcastSectionsLoaded) {
+            ensurePodcastSectionsFetched()
+        }
+        if (_signedIn.value && _podcasts.value !is UiState.Success) {
+            loadPodcasts()
+        }
+    }
+
+    fun loadPodcasts() {
+        publishCachedPodcastSections()
+        ensurePodcastSectionsFetched()
+        if (!_signedIn.value) return
+        val identity = listenerKey()
+        _podcasts.value = UiState.Loading
+        viewModelScope.launch { fetchPodcasts(identity) }
+    }
+
+    /**
+     * Publishes any previously cached iTunes shelves from disk so the Podcasts
+     * tab renders immediately on launch without waiting on 13 iTunes requests.
+     */
+    private fun publishCachedPodcastSections() {
+        if (_podcastSections.value is UiState.Success) return
+        val cached = PodcastShelfCache.load(getApplication()) ?: return
+        val shelves = cached.toHomeShelves()
+        if (shelves.isNotEmpty()) {
+            _podcastSections.value = UiState.Success(shelves)
+        }
+    }
+
+    private fun ensurePodcastSectionsFetched() {
+        if (podcastSectionsLoaded) return
+        podcastSectionsLoaded = true
+        if (_podcastSections.value !is UiState.Success) {
+            _podcastSections.value = UiState.Loading
+        }
+        viewModelScope.launch { fetchPodcastSections() }
+    }
+
+    private suspend fun fetchPodcasts(identity: String?) {
+        val next = YtMusicRepository.podcastShows().fold(
+            onSuccess = { shows ->
+                if (shows.isEmpty()) UiState.Error(text(R.string.podcasts_empty))
+                else UiState.Success(shows)
+            },
+            onFailure = { UiState.Error(it.friendly()) },
+        )
+        if (identity == listenerKey()) _podcasts.value = next
+    }
+
+    private suspend fun fetchPodcastSections() = coroutineScope {
+        val jobs = listOf(
+            async {
+                val res = runCatching { ItunesPodcasts.search("top podcasts", limit = 15) }.getOrNull()
+                res?.takeIf { it.isNotEmpty() }?.let { "Recommended" to it }
+            },
+        ) + ItunesPodcasts.CATEGORIES.map { (title, query) ->
+            async {
+                val res = runCatching { ItunesPodcasts.search("$query podcast", limit = 15) }.getOrNull()
+                res?.takeIf { it.isNotEmpty() }?.let { title to it }
+            }
+        }
+        val rawShelves = jobs.mapNotNull { it.await() }.filter { (_, shows) -> shows.isNotEmpty() }
+        if (rawShelves.isNotEmpty()) {
+            val cacheShelves = rawShelves.map { (title, shows) ->
+                PodcastShelfCache.Shelf(title = title, shows = shows)
+            }
+            PodcastShelfCache.save(getApplication(), cacheShelves)
+            _podcastSections.value = UiState.Success(cacheShelves.toHomeShelves())
+        } else if (_podcastSections.value !is UiState.Success) {
+            _podcastSections.value = UiState.Error(text(R.string.podcasts_empty))
+        }
+    }
+
+    private fun List<PodcastShelfCache.Shelf>.toHomeShelves(): List<HomeShelf> =
+        mapNotNull { shelf ->
+            shelf.shows.forEach { itunesShows[it.collectionId] = it }
+            val items = shelf.shows.map { it.toShelfItem() }
+            if (items.isEmpty()) null else HomeShelf(title = shelf.title, items = items)
+        }
+
+    private fun ItunesShow.toShelfItem(): ShelfItem = ShelfItem(
+        title = name,
+        subtitle = artist,
+        thumbnailUrl = artworkUrl,
+        videoId = null,
+        browseId = "itunes:$collectionId",
+    )
+
+    private fun ItunesShow.toPodcastBrowse(): SearchResult.Browse = SearchResult.Browse(
+        BrowseItem(
+            browseId = "itunes:$collectionId",
+            title = name,
+            subtitle = artist,
+            thumbnailUrl = artworkUrl,
+            type = BrowseType.PODCAST,
+        ),
+    )
 
     fun loadExplore() {
         exploreLoadedOnce = true
@@ -1832,79 +2321,152 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fetchExplore() {
+        val generation = exploreLoadGeneration.incrementAndGet()
+        cancelMoodGenreArtworkJobs()
+        moodGenreArtworkAttempted.clear()
         val state = YtMusicRepository.moodAndGenres().fold(
             onSuccess = { sections ->
                 if (sections.isEmpty()) {
                     UiState.Error(text(R.string.nothing_to_explore))
                 } else {
-                    UiState.Success(sections)
+                    val hydrated = sections.map { section ->
+                        section.copy(
+                            items = section.items.map { item ->
+                                val cached = item.thumbnailUrl
+                                    ?: YtMusicRepository.cachedMoodGenreArtwork(item.browseId, item.params)
+                                if (cached != null) {
+                                    moodGenreArtworkAttempted.add(item.artworkKey())
+                                    if (cached != item.thumbnailUrl) item.copy(thumbnailUrl = cached) else item
+                                } else {
+                                    item
+                                }
+                            },
+                        )
+                    }
+                    UiState.Success(hydrated)
                 }
             },
             onFailure = { UiState.Error(it.friendly()) },
         )
-        _explore.value = state
-        (state as? UiState.Success)?.data?.let(::loadMoodGenreArtwork)
+        if (exploreLoadGeneration.get() == generation) {
+            _explore.value = state
+        }
     }
 
     /**
-     * Category buttons do not carry thumbnails themselves. Resolve a small
-     * number at a time on Dispatchers.IO and batch UI state updates so the
-     * Explore grid gains real art without flooding the main thread with 60
-     * consecutive recompositions.
+     * Lazily loads cover artwork only for the mood/genre categories currently
+     * visible in the Explore `LazyVerticalGrid`, cancelling queued work for
+     * off-screen categories and serializing requests with a single-permit
+     * semaphore to avoid OOM spikes from concurrent browse JSON payloads.
      */
-    private fun loadMoodGenreArtwork(sections: List<MoodGenreSection>) {
-        moodGenreArtJob?.cancel()
-        moodGenreArtJob = viewModelScope.launch(Dispatchers.IO) {
-            val limiter = Semaphore(3)
-            val resolvedArt = ConcurrentHashMap<String, String>()
-            val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
+    fun loadMoodGenreArtwork(visibleCategories: List<MoodGenre>) {
+        val generation = exploreLoadGeneration.get()
+        val visibleKeys = visibleCategories.mapTo(HashSet()) { it.artworkKey() }
 
-            fun flushResolvedToState() {
-                if (resolvedArt.isEmpty()) return
-                val current = (_explore.value as? UiState.Success)?.data ?: return
-                var changed = false
-                val updated = current.map { section ->
-                    section.copy(items = section.items.map { currentItem ->
-                        val key = "${currentItem.browseId}:${currentItem.params.orEmpty()}"
-                        val art = resolvedArt[key]
-                        if (art != null && currentItem.thumbnailUrl != art) {
-                            changed = true
-                            currentItem.copy(thumbnailUrl = art)
-                        } else {
-                            currentItem
-                        }
-                    })
-                }
-                if (changed) {
-                    _explore.value = UiState.Success(updated)
-                }
+        // Cancel pending or off-screen artwork fetches so scrolled-away cards
+        // do not queue behind or compete with the current viewport.
+        val iterator = moodGenreArtworkJobs.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key !in visibleKeys) {
+                entry.value.cancel()
+                iterator.remove()
+            }
+        }
+
+        if (visibleCategories.isEmpty()) return
+
+        for (category in visibleCategories) {
+            if (category.thumbnailUrl != null) continue
+            val key = category.artworkKey()
+            if (key in moodGenreArtworkAttempted) continue
+            if (moodGenreArtworkJobs[key]?.isActive == true) continue
+
+            val cached = YtMusicRepository.cachedMoodGenreArtwork(category.browseId, category.params)
+            if (cached != null) {
+                moodGenreArtworkAttempted.add(key)
+                applyMoodGenreArtwork(key, cached, generation)
+                continue
             }
 
-            coroutineScope {
-                sections.flatMap(MoodGenreSection::items).forEach { item ->
-                    if (!item.thumbnailUrl.isNullOrBlank()) return@forEach
-                    launch {
-                        val artwork = limiter.withPermit {
-                            YtMusicRepository.moodGenreArtwork(item.browseId, item.params).getOrNull()
-                        } ?: return@launch
-                        val key = "${item.browseId}:${item.params.orEmpty()}"
-                        resolvedArt[key] = artwork
-                        if (pendingCount.incrementAndGet() % 8 == 0) {
-                            flushResolvedToState()
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                val self = coroutineContext[Job]
+                try {
+                    moodGenreArtworkSemaphore.withPermit {
+                        if (exploreLoadGeneration.get() != generation || key in moodGenreArtworkAttempted) {
+                            return@withPermit
                         }
+                        delay(MOOD_GENRE_ARTWORK_DELAY_MS)
+                        if (exploreLoadGeneration.get() != generation || key in moodGenreArtworkAttempted) {
+                            return@withPermit
+                        }
+                        val result = YtMusicRepository.moodGenreArtwork(category.browseId, category.params)
+                        if (exploreLoadGeneration.get() != generation) return@withPermit
+                        result.onSuccess { url ->
+                            moodGenreArtworkAttempted.add(key)
+                            if (!url.isNullOrBlank()) {
+                                applyMoodGenreArtwork(key, url, generation)
+                            }
+                        }
+                    }
+                } finally {
+                    if (self != null) {
+                        moodGenreArtworkJobs.remove(key, self)
+                    } else {
+                        moodGenreArtworkJobs.remove(key)
                     }
                 }
             }
-            flushResolvedToState()
+            moodGenreArtworkJobs[key] = job
+            job.start()
         }
     }
+
+    private fun cancelMoodGenreArtworkJobs() {
+        val iterator = moodGenreArtworkJobs.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            entry.value.cancel()
+            iterator.remove()
+        }
+    }
+
+    private fun applyMoodGenreArtwork(key: String, artworkUrl: String, generation: Long) {
+        if (exploreLoadGeneration.get() != generation) return
+        _explore.update { current ->
+            if (current !is UiState.Success) return@update current
+            var changed = false
+            val updatedSections = current.data.map { section ->
+                var sectionChanged = false
+                val updatedItems = section.items.map { item ->
+                    if (item.artworkKey() == key && item.thumbnailUrl != artworkUrl) {
+                        sectionChanged = true
+                        changed = true
+                        item.copy(thumbnailUrl = artworkUrl)
+                    } else {
+                        item
+                    }
+                }
+                if (sectionChanged) section.copy(items = updatedItems) else section
+            }
+            if (changed) UiState.Success(updatedSections) else current
+        }
+    }
+
+    private fun MoodGenre.artworkKey(): String = "$browseId:${params.orEmpty()}"
 
     fun openMoodGenre(item: MoodGenre) {
         _selectedMoodGenre.value = item
         _moodGenreShelves.value = UiState.Loading
+        val generation = exploreLoadGeneration.get()
         viewModelScope.launch {
             _moodGenreShelves.value = YtMusicRepository.moodGenreShelves(item.browseId, item.params).fold(
                 onSuccess = { shelves ->
+                    YtMusicRepository.cachedMoodGenreArtwork(item.browseId, item.params)?.let { art ->
+                        val key = item.artworkKey()
+                        moodGenreArtworkAttempted.add(key)
+                        applyMoodGenreArtwork(key, art, generation)
+                    }
                     if (shelves.isEmpty()) UiState.Error(text(R.string.nothing_to_explore))
                     else UiState.Success(shelves)
                 },
@@ -2078,6 +2640,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (_selectedHomeChip.value == null) {
                 _home.value = UiState.Success(updated)
             }
+            ThumbnailPrefetcher.prefetchShelves(getApplication(), shelves)
             return
         }
         val added = shelves.withoutRepeatsOf(existing)
@@ -2088,11 +2651,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (_selectedHomeChip.value == null) {
                 _home.value = UiState.Success(updated)
             }
+            ThumbnailPrefetcher.prefetchShelves(getApplication(), added)
         }
     }
 
     /** Refreshes the core feed without blanking the current Play page first. */
     private suspend fun refreshHome(identity: String?) = coroutineScope {
+        Innertube.clearBrowseCache()
         homeChipJob?.cancel()
         _selectedHomeChip.value = null
         val recent = if (_signedIn.value) async { YtMusicRepository.homeRecentlyPlayed() } else null
@@ -2108,6 +2673,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (shelves.isNotEmpty()) {
                 unfilteredHomeShelves = shelves
                 _home.value = UiState.Success(shelves)
+                ThumbnailPrefetcher.prefetchShelves(getApplication(), shelves)
             }
         }
         recent?.await()?.onSuccess { shelf ->
@@ -2492,7 +3058,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // see [SourceResolver.substituteForYouTube] — which upgrades
                 // the ones it holds without any of them having to be a
                 // separate row to pick between.
-                val result = YtMusicRepository.searchPage(request.query, request.filter)
+                val result = if (request.filter == SearchFilter.PODCASTS) {
+                    runCatching {
+                        val shows = ItunesPodcasts.search(request.query, limit = 30)
+                        shows.forEach { itunesShows[it.collectionId] = it }
+                        YtMusicRepository.SearchPage(
+                            rows = shows.map { it.toPodcastBrowse() },
+                            continuation = null,
+                        )
+                    }
+                } else {
+                    YtMusicRepository.searchPage(request.query, request.filter)
+                }
                 // A search that has been superseded shouldn't land on screen,
                 // whether it succeeded or failed.
                 if (request.requestId != newestRequestId.get()) return@collectLatest
@@ -2613,6 +3190,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchCache.put(key, SearchCacheEntry(rows, page.continuation))
         searchSession = SearchSession(key, requestId, _filter.value, page.continuation)
         prefetchTopResult(rows)
+        ThumbnailPrefetcher.prefetchSearchResults(getApplication(), rows)
         return UiState.Success(rows)
     }
 
@@ -2694,6 +3272,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // and never takes the YouTube path — warming either half of
                 // this for one would be work nothing asks for.
                 if (SourceRegistry.parseTrackKey(audio.videoId) != null) return@runCatching
+                if (audio.videoId.startsWith("http://", ignoreCase = true) ||
+                    audio.videoId.startsWith("https://", ignoreCase = true)
+                ) return@runCatching
+                if (audio.isPodcastOrAudiobook) {
+                    StreamResolver.resolve(audio.videoId)
+                    return@runCatching
+                }
                 // JioSaavn first, on the same reasoning as the queue's
                 // read-ahead: it is the copy that will actually be played if it
                 // has the track, so warming YouTube's URL instead warms the one
@@ -2708,10 +3293,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         album = audio.albumName,
                         isExplicit = audio.isExplicit,
                         isVideo = audio.isVideo,
+                        isPodcast = false,
                     ),
                 )
                 if (warmed != null) {
-                    StreamChoice.remember(audio.videoId, warmed, substituted = true)
+                    StreamChoice.remember(
+                        videoId = audio.videoId,
+                        stream = warmed,
+                        substituted = true,
+                        resolvedTier = com.music.vibe.data.settings.AudioQuality.HIGH,
+                        dolbyAtmos = false,
+                        fullCheckCompleted = false,
+                    )
                     return@runCatching
                 }
                 // Disabled, or hasn't got it: the tap path falls back to
@@ -2739,6 +3332,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         /** How many Spotify tracks are looked up on YouTube Music at once. */
         private const val SPOTIFY_MATCH_PARALLELISM = 6
+
+        /**
+         * Maximum concurrent mood/genre artwork browse requests. Keeping this
+         * at 1 prevents multiple full Innertube browse JSON trees from occupying
+         * memory simultaneously while scrolling Explore.
+         */
+        internal const val MOOD_GENRE_ARTWORK_CONCURRENCY = 1
+
+        /** Pacing delay between consecutive mood/genre artwork fetches to avoid GC/network bursts. */
+        internal const val MOOD_GENRE_ARTWORK_DELAY_MS = 150L
 
         /**
          * How long a keystroke waits before the typeahead is asked about it.
@@ -3006,6 +3609,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         onFailure = { UiState.Error(it.friendly()) },
                     )
                 }
+                resolved == BrowseType.PODCAST -> {
+                    YtMusicRepository.podcastEpisodes(browseId).fold(
+                        onSuccess = { episodes ->
+                            if (episodes.isEmpty()) {
+                                UiState.Error(text(R.string.podcast_episodes_empty))
+                            } else {
+                                UiState.Success(episodes.withArtwork(thumbnailUrl))
+                            }
+                        },
+                        onFailure = { UiState.Error(it.friendly()) },
+                    )
+                }
                 else -> {
                     YtMusicRepository.browseSongs(browseId).fold(
                         onSuccess = { page ->
@@ -3067,6 +3682,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     it
                 }
+            }
+            (state as? UiState.Success<List<Song>>)?.data?.let { loadedSongs ->
+                ThumbnailPrefetcher.prefetchSongs(getApplication(), loadedSongs)
+            }
+            if (sections.isNotEmpty()) {
+                ThumbnailPrefetcher.prefetchShelves(getApplication(), sections)
             }
             // Only once the first page is on screen: [fillIn] appends to it,
             // and has nothing to append to before this.
@@ -3606,7 +4227,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun cacheCurrentListener() {
         val key = listenerKey() ?: return
         listenerCache[key] = ListenerSnapshot(
-            _account.value, _library.value, _history.value, _playlists.value, _playlistOwned.value,
+            _account.value, _library.value, _history.value, _playlists.value, _playlistOwned.value, _podcasts.value,
         )
     }
 
@@ -3624,6 +4245,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ownershipInFlight.clear()
         _songMenu.value = null
         _library.value = UiState.Loading
+        _podcasts.value = UiState.Loading
         _history.value = UiState.Loading
         if (restoreCached) listenerCache[listenerKey()]?.let { cached ->
             _account.value = cached.account
@@ -3631,6 +4253,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _history.value = cached.history
             _playlists.value = cached.playlists
             _playlistOwned.value = cached.owned
+            _podcasts.value = cached.podcasts
         }
     }
 
@@ -3648,6 +4271,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Innertube.ensureSessionScope()
             loadHome()
             loadLibrary()
+            loadPodcasts()
             loadAccount()
             loadPlaylists()
         }
@@ -3716,6 +4340,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _activeAccountId.value = null
         _activeProfileId.value = null
         _library.value = UiState.Loading
+        _podcasts.value = UiState.Loading
         // Ratings and playlists belong to the account that just left; keeping
         // them would show the next signed-in user someone else's hearts.
         likedSyncJob?.cancel()

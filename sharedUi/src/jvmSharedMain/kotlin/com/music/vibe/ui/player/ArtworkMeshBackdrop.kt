@@ -376,16 +376,15 @@ fun ArtworkMeshBackdrop(
         // draw lambda invalidates the drawing and leaves composition out of it.
         incoming?.let { drawMesh(it, seamY, alpha = fade.value) }
 
-        // Enough of a scrim to keep white text off a bright sleeve, and no
-        // more. The old backdrop needed a heavier one because it lightened
-        // every colour it drew to a fixed band; these are the sleeve's own,
-        // and a sleeve that ends dark should leave a dark screen.
+        // Multi-stop legibility scrim: keeps the upper artwork clean and vivid
+        // while deepening cleanly behind the lower title, timestamps, scrubber,
+        // and transport controls so bright covers never wash out white text.
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.Black.copy(alpha = 0.06f),
-                    Color.Black.copy(alpha = 0.30f),
-                ),
+                0f to Color.Black.copy(alpha = 0.08f),
+                0.42f to Color.Black.copy(alpha = 0.24f),
+                0.72f to Color.Black.copy(alpha = 0.48f),
+                1f to Color.Black.copy(alpha = 0.58f),
             ),
         )
     }

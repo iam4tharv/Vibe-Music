@@ -1141,6 +1141,16 @@
 
     <string name="eq_preset_late_night">Late night</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dance</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Custom</string>
 
     <string name="translation_language">Translation language</string>
@@ -1295,4 +1305,93 @@
     <string name="spotify_track_unavailable">לא נמצא שיר כזה ב-YouTube Music</string>
     <string name="sleep_timer_custom">מותאם אישית</string>
     <string name="start_sleep_timer">הפעל טיימר שינה</string>
+    <string name="add_to_episodes_for_later">הוסף אל “פרקים להמשך”</string>
+    <string name="audiobook_chapter_count">%1$d פרקים</string>
+    <string name="audiobook_chapters">פרקים</string>
+    <string name="audiobook_no_chapters">לא נמצאו פרקים עבור ספר זה.</string>
+    <string name="audiobook_read_by">בקריינות %1$s</string>
+    <string name="audiobooks">ספרי שמע</string>
+    <string name="audiobooks_empty">לא נמצאו ספרים.</string>
+    <string name="audiobooks_loading">טוען ספרים…</string>
+    <string name="audiobooks_search_hint">חפש ספרים</string>
+    <string name="audiobooks_subtitle">ספרים בנחלת הכלל, בקריינות קולית</string>
+    <string name="best_part_not_found">לא נמצא חלק מומלץ עבור %1$s</string>
+    <string name="continue_listening">המשך להאזין</string>
+    <string name="continue_listening_empty">עדיין לא נוגן דבר.</string>
+    <string name="continue_listening_removed">הוסר מ“המשך להאזין”</string>
+    <string name="download_all_episodes">הורד את כל הפרקים</string>
+    <string name="download_book_confirm">להוריד %1$d פרקים?</string>
+    <string name="download_book_started">מוריד %1$d פרקים</string>
+    <string name="download_episode">הורד פרק</string>
+    <string name="download_episodes_confirm">להוריד %1$d פרקים?</string>
+    <string name="download_episodes_started">מוריד %1$d פרקים</string>
+    <string name="download_whole_book">הורד את הספר כולו</string>
+    <string name="episode_options">אפשרויות פרק</string>
+    <string name="episodes_for_later">פרקים להמשך</string>
+    <string name="like_episode">אהבתי את הפרק</string>
+    <string name="liked_podcasts">פודקאסטים שאהבת</string>
+    <string name="liquid_glass_blur">טשטוש חלבי</string>
+    <string name="liquid_glass_blur_clear">שקוף</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">פיזור כרומטי</string>
+    <string name="liquid_glass_refraction">עומק שבירת אור</string>
+    <string name="liquid_glass_reset">אפס ברירות מחדל של Liquid Glass</string>
+    <string name="liquid_glass_tilt_highlight">הדגשות מגיבות להטיה</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">מזיז את אור שולי הזכוכית בעת הטיית הטלפון</string>
+    <string name="media_listened">הואזן</string>
+    <string name="media_resume">המשך %1$s</string>
+    <string name="monthly_views">%1$s צפיות חודשיות</string>
+    <string name="newest_first">החדשים קודם</string>
+    <string name="notification_action_next">הבא</string>
+    <string name="notification_action_previous">הקודם</string>
+    <string name="notification_ready_to_play">מוכן לניגון</string>
+    <string name="notification_tap_play_to_start">הקש על ניגון כדי להתחיל להאזין</string>
+    <string name="oldest_first">הישנים קודם</string>
+    <string name="play_from_best_part">נגן מהחלק הטוב ביותר</string>
+    <string name="podcast_episodes_empty">אין פרקים בעדכון זה.</string>
+    <string name="podcast_episodes_loading">טוען פרקים…</string>
+    <string name="podcasts">פודקאסטים</string>
+    <string name="podcasts_empty">אין עדיין פודקאסטים. עקוב אחר תוכנית ב-YouTube Music והיא תופיע כאן.</string>
+    <string name="podcasts_enabled_subtitle">כבה את הלשונית, המדפים ומסנן החיפוש. הורדות שכבר במכשיר יישמרו.</string>
+    <string name="release_action_community">הצטרף לקהילה</string>
+    <string name="release_action_continue">המשך למוזיקה</string>
+    <string name="release_action_donate">תרום באמצעות UPI</string>
+    <string name="release_action_get_started">בואו נתחיל</string>
+    <string name="release_action_hide_changelog">הסתר יומן שינויים</string>
+    <string name="release_action_star">סמן בכוכב ב-GitHub</string>
+    <string name="release_action_view_changelog">הצג יומן שינויים</string>
+    <string name="release_banner_content_description">באנר השקה של Vibe Music</string>
+    <string name="release_subtitle_fresh">נגן שמע Lossless · v%1$s</string>
+    <string name="release_subtitle_update">מעודכן ומוכן · v%1$s</string>
+    <string name="release_view_github_releases">הצג יומן שינויים מלא ב-GitHub</string>
+    <string name="remove_from_continue_listening">הסר מ“המשך להאזין”</string>
+    <string name="remove_from_episodes_for_later">הסר מ“פרקים להמשך”</string>
+    <string name="search_continue_listening">חפש פרקים או תוכניות</string>
+    <string name="search_podcasts">חפש פודקאסטים</string>
+    <string name="settings_best_part">החלק הטוב ביותר</string>
+    <string name="settings_best_part_subtitle">הצג כפתור קפיצה מהירה וסימון על פס ההתקדמות לחלק השיא בשיר</string>
+    <string name="settings_category_podcasts">פודקאסטים</string>
+    <string name="smart_download">הורדה חכמה</string>
+    <string name="smart_download_cover">הפרק הזה והבאים אחריו</string>
+    <string name="smart_download_started">מוריד %1$d פרקים</string>
+    <string name="unlike_episode">הסר סימון אהבתי מהפרק</string>
+    <string name="welcome_to_vibe_music">ברוכים הבאים ל-Vibe Music</string>
+    <string name="whats_new_in_vibe_music">מה חדש בגרסה %1$s</string>
+    <string name="your_best_part">החלק הטוב ביותר שלך</string>
+    <string name="your_shows">התוכניות שלך</string>
+    <string-array name="release_highlights">
+        <item>ייבוא Spotify ברקע: התאם פלייליסטים ואלבומים של מעל 200 שירים ברקע עם התראות התקדמות ושמירה חלקית.</item>
+        <item>פלייליסטים חכמים: מיקסים דינמיים המתעדכנים אוטומטית עבור הכי מושמעים (30 ימים), נוספו לאחרונה ומועדפים שנשכחו.</item>
+        <item>פעולות מרובות על רצועות: לחיצה ארוכה או בחירה להורדה, הוספה לתור, הוספה לפלייליסט או הסרה של מספר שירים בפעולה אחת.</item>
+        <item>גיבוי מלא לחשבון ושירותים: גבה ושחזר בקלות התחברויות ל-YouTube Music, הפעלות ופרטי שירותים מחוברים.</item>
+        <item>שדרוג שמע וממשק: היסטוריה והורדות מבוססות SQLite, הפעלה מיידית וניגון Lossless מלוטש.</item>
+    </string-array>
+    <string name="podcast_video_enabled">וידאו לפודקאסטים</string>
+    <string name="podcast_video_enabled_subtitle">הפעלת וידאו בפרקים הכוללים וידאו. כבה כדי לחסוך בנתונים או להאזין לשמע בלבד.</string>
+    <string name="podcast_video_on">פעיל</string>
+    <string name="podcast_video_off">כבוי</string>
+    <string name="podcast_switch_to_audio">מעבר לשמע בלבד</string>
+    <string name="podcast_watch_video">צפייה בווידאו</string>
+    <string name="podcast_keep_your_place">שמור על המיקום הנוכחי</string>
+    <string name="podcast_video_badge_short">וידאו</string>
 </resources>

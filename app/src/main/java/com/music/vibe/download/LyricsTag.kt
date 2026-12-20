@@ -6,6 +6,7 @@ import com.music.vibe.data.lyrics.toEnhancedLrc
 import com.music.vibe.data.lyrics.toLrc
 import com.music.vibe.data.model.Song
 import com.music.vibe.data.model.durationMillis
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import com.music.vibe.data.settings.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -56,6 +57,12 @@ internal object LyricsTag {
     internal class Embeddable(val plain: String, val enhanced: String?)
 
     suspend fun forTrack(track: Song): Embeddable? {
+        if (track.isPodcastOrAudiobook ||
+            track.videoId.startsWith("http://") ||
+            track.videoId.startsWith("https://")
+        ) {
+            return null
+        }
         val sources = if (AppSettings.syncedLyrics.value) {
             AppSettings.lyricsSources.value
         } else {

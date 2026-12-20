@@ -27,6 +27,8 @@ import coil3.request.ImageRequest
 import com.music.vibe.data.canvas.CanvasArtwork
 import com.music.vibe.data.model.Song
 import com.music.vibe.data.model.artworkAt
+import com.music.vibe.data.model.isPodcastOrAudiobook
+import com.music.vibe.ui.graphics.forHardwareDisplay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -54,9 +56,10 @@ internal fun rememberCanvasArtwork(song: Song): CanvasArtwork? {
     // which is the flicker. A different song keys differently and starts
     // clean; the same-titled-impostor case is guarded where the clip is
     // adopted, by [CanvasArtwork.matches].
+    val isPodcastOrAudiobook = song.isPodcastOrAudiobook
     var canvas by remember(song.title, song.artist) { mutableStateOf<CanvasArtwork?>(null) }
-    LaunchedEffect(song.videoId, song.albumName, canvasAllowedNow, prioritizeSpotifyCanvas) {
-        if (!canvasAllowedNow) {
+    LaunchedEffect(song.videoId, song.isVideo, isPodcastOrAudiobook, song.albumName, canvasAllowedNow, prioritizeSpotifyCanvas) {
+        if (song.isVideo || isPodcastOrAudiobook || !canvasAllowedNow) {
             canvas = null
             return@LaunchedEffect
         }
@@ -83,7 +86,7 @@ internal fun rememberCanvasArtwork(song: Song): CanvasArtwork? {
         canvas = PlayerPlatform.host.canvasFor(song) ?: canvas
     }
 
-    return canvas
+    return if (song.isVideo || isPodcastOrAudiobook) null else canvas
 }
 
 /**
@@ -142,6 +145,7 @@ internal class PlayerArtwork(val url: String?, private val context: PlatformCont
         ImageRequest.Builder(context)
             .data(url)
             .size(ART_PX)
+            .forHardwareDisplay()
             // What makes a retry a new request as far as Coil's model comparison
             // is concerned. Only from the second go onwards, so the ordinary
             // request stays byte-identical to the one the mesh and the palette

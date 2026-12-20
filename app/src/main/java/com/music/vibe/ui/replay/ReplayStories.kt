@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -873,8 +874,11 @@ private fun ArtworkCollage(summary: ReplaySummary, modifier: Modifier = Modifier
                 shape = RoundedCornerShape(4.dp),
                 px = CARD_ART_PX,
                 modifier = Modifier
-                    .offset(x = w * position.first, y = h * position.second)
-                    .rotate(angle),
+                    .graphicsLayer {
+                        translationX = (w * position.first).toPx()
+                        translationY = (h * position.second).toPx()
+                        rotationZ = angle
+                    },
                 elevated = true,
             )
         }
@@ -886,7 +890,10 @@ private fun ArtworkCollage(summary: ReplaySummary, modifier: Modifier = Modifier
                 size = size,
                 shape = CircleShape,
                 px = CARD_ART_PX,
-                modifier = Modifier.offset(x = w * position.first, y = h * position.second),
+                modifier = Modifier.graphicsLayer {
+                    translationX = (w * position.first).toPx()
+                    translationY = (h * position.second).toPx()
+                },
                 elevated = true,
             )
         }

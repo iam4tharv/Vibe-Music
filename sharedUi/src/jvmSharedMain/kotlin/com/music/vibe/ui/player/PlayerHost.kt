@@ -14,6 +14,7 @@ import com.music.vibe.data.settings.LastPlayerScreen
 import com.music.vibe.data.settings.SmartAnalysis
 import com.music.vibe.data.settings.MixBlend
 import com.music.vibe.data.settings.TransitionWindow
+import com.music.vibe.playback.PlaybackPosition
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +41,14 @@ interface PlayerHost {
     /** The looping clip over the cover, decoded however this platform decodes video. */
     @Composable
     fun CanvasVideo(spec: CanvasVideoSpec, modifier: Modifier)
+
+    /** Synchronized YouTube Music Video surface for tracks in video mode. */
+    @Composable
+    fun MusicVideo(spec: MusicVideoSpec, modifier: Modifier) = Unit
+
+    /** Applies immersive system-bar and orientation rules while fullscreen video is open. */
+    @Composable
+    fun MusicVideoFullscreenEffect(active: Boolean, landscape: Boolean) = Unit
 
     /**
      * Artwork for [song], resolving covers that live inside a remote file
@@ -108,9 +117,24 @@ interface PlayerHost {
      */
     @Composable
     fun LyricsShareSheet(hazeState: HazeState, request: LyricsShareRequest, onDismiss: () -> Unit) = Unit
+
+    /** Currently resolved "Best part" highlight for the active track (lyrics timeline). */
+    val bestPart: StateFlow<com.music.vibe.data.bestpart.BestPartCurrent?> get() = NoBestPart
+
+    /** Returns the listener's saved custom best-part timestamp (lyrics timeline) for [videoId], or null. */
+    fun bestPartMine(videoId: String): Long? = null
+
+    /** Saves or clears the listener's custom best-part timestamp (lyrics timeline) for [song]. */
+    fun setBestPartMine(song: Song, ms: Long?, durationMs: Long = 0L, positionMs: Long = 0L) = Unit
+
+    /** Resolves the automatic (non-override) highlight for [song], or null if unavailable. */
+    suspend fun automaticBestPartMs(song: Song, durationMs: Long = 0L): Long? = null
 }
 
 private val NoCast = MutableStateFlow(CastUi())
+private val NoBestPart = MutableStateFlow<com.music.vibe.data.bestpart.BestPartCurrent?>(null)
+private val DefaultBestPartButton = MutableStateFlow(true)
+private val DefaultPreferMusicOnly = MutableStateFlow(false)
 
 /** What the output drawer needs to know about casting to draw its row. */
 data class CastUi(
@@ -143,12 +167,14 @@ interface PlayerSettingsSource {
     val fullBleedArtwork: StateFlow<Boolean>
     val hideSongStatus: StateFlow<Boolean>
     val hideVolumeBar: StateFlow<Boolean>
+    val bestPartButton: StateFlow<Boolean> get() = DefaultBestPartButton
     val lastPlayerScreen: StateFlow<LastPlayerScreen>
     val legacyMeshGradient: StateFlow<Boolean>
     val lyricsBlur: StateFlow<Boolean>
     val lyricsOffsetMs: StateFlow<Int>
     val lyricsSourceOrder: StateFlow<List<LyricsSource>>
     val meteredConnection: StateFlow<Boolean?>
+    val preferMusicOnly: StateFlow<Boolean> get() = DefaultPreferMusicOnly
     val preferUsbDac: StateFlow<Boolean>
     val prioritizeSpotifyCanvas: StateFlow<Boolean>
     val reduceAnimation: StateFlow<Boolean>
@@ -296,6 +322,60 @@ fun CanvasArtworkPlayer(
         ),
         modifier,
     )
+}
+
+/** Everything [MusicVideoSurface] passes to the platform video decoder. */
+class MusicVideoSpec(
+    val song: Song,
+    val isPlaying: Boolean,
+    val position: PlaybackPosition,
+    val durationMs: Long,
+    val pausedForTransition: Boolean,
+    val isFullscreen: Boolean,
+    val retryToken: Int,
+    val onRenderedChanged: (Boolean) -> Unit,
+    val onLoadingChanged: (Boolean) -> Unit,
+    val onErrorChanged: (Boolean) -> Unit,
+    val onFrameCaptured: (ImageBitmap) -> Unit,
+)
+
+/** Synchronized Music Video decoder surface backed by [PlayerHost.MusicVideo]. */
+@Composable
+fun MusicVideoSurface(
+    song: Song,
+    isPlaying: Boolean,
+    position: PlaybackPosition,
+    durationMs: Long,
+    modifier: Modifier = Modifier,
+    pausedForTransition: Boolean = false,
+    isFullscreen: Boolean = false,
+    retryToken: Int = 0,
+    onRenderedChanged: (Boolean) -> Unit = {},
+    onLoadingChanged: (Boolean) -> Unit = {},
+    onErrorChanged: (Boolean) -> Unit = {},
+    onFrameCaptured: (ImageBitmap) -> Unit = {},
+) {
+    PlayerPlatform.host.MusicVideo(
+        MusicVideoSpec(
+            song = song,
+            isPlaying = isPlaying,
+            position = position,
+            durationMs = durationMs,
+            pausedForTransition = pausedForTransition,
+            isFullscreen = isFullscreen,
+            retryToken = retryToken,
+            onRenderedChanged = onRenderedChanged,
+            onLoadingChanged = onLoadingChanged,
+            onErrorChanged = onErrorChanged,
+            onFrameCaptured = onFrameCaptured,
+        ),
+        modifier,
+    )
+}
+
+@Composable
+internal fun MusicVideoFullscreenEffect(active: Boolean, landscape: Boolean) {
+    PlayerPlatform.host.MusicVideoFullscreenEffect(active = active, landscape = landscape)
 }
 
 /** The longest edge of a frame handed to [CanvasArtworkPlayer]'s onFrameCaptured. */

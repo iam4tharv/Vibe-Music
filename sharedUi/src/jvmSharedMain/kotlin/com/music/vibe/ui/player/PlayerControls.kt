@@ -63,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,6 +109,7 @@ import com.music.vibe.data.listentogether.PartyMember
 import com.music.vibe.data.settings.TrackAnalysisState
 import com.music.vibe.data.settings.AudioQuality
 import com.music.vibe.data.model.Song
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
@@ -193,11 +195,11 @@ internal fun PlayerScrubber(
     /** An analysed Automix handoff, drawn as a travelling sheen. */
     mixing: Boolean,
     transitionWindow: ClosedFloatingPointRange<Float>?,
+    bestMark: Float? = null,
     onScrub: (Float) -> Unit,
     onScrubFinished: () -> Unit,
     centerLabel: @Composable BoxScope.() -> Unit = {},
 ) {
-    val shown = shown()
     // Held as a State and read only inside the bar's draw: the blend republishes
     // every fade tick, and collecting it by value here would recompose the
     // scrubber and its labels thirty times a second for a change only the
@@ -208,34 +210,50 @@ internal fun PlayerScrubber(
     val mixPulse = rememberMixPulse({ mixBlend.value }, enabled = !reduceAnimation)
     Column(Modifier.fillMaxWidth()) {
         ThinSlider(
-            value = shown,
+            valueProvider = shown,
             onValueChange = onScrub,
             onValueChangeFinished = onScrubFinished,
             loading = loading,
             mixing = mixing,
             mixPulse = mixPulse,
             transitionWindow = transitionWindow,
+            bestMark = bestMark,
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 // The slider's touch target extends well past the drawn bar,
-                // so pull the labels back up under it.
-                .offset(y = (-9).dp),
+                // so pull the labels back up under it in the draw phase without
+                // triggering layout offset passes.
+                .graphicsLayer { translationY = (-9).dp.toPx() },
         ) {
+            val currentShown by rememberUpdatedState(shown)
+            val elapsedSec by remember(durationMs) {
+                derivedStateOf {
+                    ((currentShown().coerceIn(0f, 1f) * durationMs).toLong() / 1000L).coerceAtLeast(0L)
+                }
+            }
+            val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
+            val timeStyle = MaterialTheme.typography.labelMedium.copy(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.45f),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 4f,
+                ),
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = formatTime((shown * durationMs).toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.55f),
+                    text = formatTime(elapsedSec * 1000L),
+                    style = timeStyle,
+                    color = Color.White.copy(alpha = 0.82f),
                 )
                 Text(
-                    text = "-" + formatTime(durationMs - (shown * durationMs).toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.55f),
+                    text = "-" + formatTime((totalSec - elapsedSec).coerceAtLeast(0L) * 1000L),
+                    style = timeStyle,
+                    color = Color.White.copy(alpha = 0.82f),
                 )
             }
             // Pinned to the box's own centre rather than squeezed into the gap
@@ -290,6 +308,7 @@ internal fun PlaybackQualityLabel(
     isLoading: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    if (song.isPodcastOrAudiobook) return
     val wifiQuality by PlayerSettings.audioQualityWifi.collectAsStateWithLifecycle()
     val cellularQuality by PlayerSettings.audioQualityCellular.collectAsStateWithLifecycle()
     val metered by PlayerSettings.meteredConnection.collectAsStateWithLifecycle()
@@ -365,7 +384,7 @@ internal fun SleeveNerdStats(song: Song, modifier: Modifier = Modifier) {
         // Only when Automix is actually switched on: otherwise this would
         // report on analysis nothing is going to use, which is noise rather
         // than a stat.
-        if (smartFadeOn) {
+        if (smartFadeOn && !song.isPodcastOrAudiobook) {
             Text(
                 // Both sides always named, even when they agree, so the line
                 // reads the same way every time and the eye can find the half
@@ -494,7 +513,7 @@ internal fun VolumeRow(
         Icon(
             Icons.AutoMirrored.Rounded.VolumeDown,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.5f),
+            tint = Color.White.copy(alpha = 0.78f),
             modifier = Modifier.size(20.dp),
         )
         Spacer(Modifier.width(10.dp))
@@ -510,7 +529,7 @@ internal fun VolumeRow(
         Icon(
             Icons.AutoMirrored.Rounded.VolumeUp,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.5f),
+            tint = Color.White.copy(alpha = 0.78f),
             modifier = Modifier.size(20.dp),
         )
     }
@@ -540,6 +559,8 @@ internal fun PlayerActionRow(
     onListenTogether: () -> Unit,
     /** Opens [ListenTogetherMembersSheet] rather than settings directly. */
     onOpenListenTogetherMembers: () -> Unit,
+    showLyricsButton: Boolean = true,
+    isPodcast: Boolean = false,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Sized for the wider of the two capsules — the three-up one — in both
@@ -552,16 +573,20 @@ internal fun PlayerActionRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BottomGlyph(
-                icon = VibeMusicIcons.LyricsQuote,
-                contentDescription = stringResource(if (lyricsOpen) Res.string.close_lyrics else Res.string.open_lyrics),
-                // Lyrics and the queue are two things to show in one place, so
-                // opening either closes the other; lit to say which is up.
-                onClick = onToggleLyrics,
-                highlighted = lyricsOpen,
-            )
+            if (showLyricsButton) {
+                BottomGlyph(
+                    icon = VibeMusicIcons.LyricsQuote,
+                    contentDescription = stringResource(if (lyricsOpen) Res.string.close_lyrics else Res.string.open_lyrics),
+                    // Lyrics and the queue are two things to show in one place, so
+                    // opening either closes the other; lit to say which is up.
+                    onClick = onToggleLyrics,
+                    highlighted = lyricsOpen,
+                )
+            } else {
+                Spacer(Modifier.size(BOTTOM_ACTION_SIZE))
+            }
             AnimatedContent(
-                targetState = queueOpen,
+                targetState = queueOpen && !isPodcast,
                 transitionSpec = {
                     (fadeIn(tween(180, delayMillis = 140)) togetherWith fadeOut(tween(140)))
                         // Unclipped: the capsule's own rounded ends are what
@@ -627,6 +652,7 @@ internal fun PlayerActionRow(
                         onOutput = onOpenOutput,
                         onParty = onListenTogether,
                         onOpenMembers = onOpenListenTogetherMembers,
+                        showParty = !isPodcast,
                     )
                 }
             }
@@ -659,14 +685,16 @@ internal fun CircleGlyph(
 ) {
     val haptics = rememberHaptics()
     val discAlpha by animateFloatAsState(
-        targetValue = if (active) 0.34f else 0.18f,
+        targetValue = if (active) 0.36f else 0.22f,
         label = "glyphDisc",
     )
     Box(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.22f))
             .background(Color.White.copy(alpha = discAlpha))
+            .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -800,7 +828,9 @@ private fun Pill(
         modifier = modifier
             .height(BOTTOM_ACTION_SIZE)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.12f))
+            .background(Color.Black.copy(alpha = 0.20f))
+            .background(Color.White.copy(alpha = 0.14f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = 0.82f,
@@ -840,6 +870,7 @@ private fun OutputPartyPill(
     onParty: () -> Unit,
     /** Who's in it, before the settings page — see [ListenTogetherMembersSheet]. */
     onOpenMembers: () -> Unit,
+    showParty: Boolean = true,
 ) {
     val badge = rememberPartyBadge()
     Pill {
@@ -849,28 +880,30 @@ private fun OutputPartyPill(
             contentDescription = stringResource(Res.string.audio_output),
             onClick = onOutput,
         )
-        PillDivider()
-        PillSegment(
-            // Person rather than Groups: the three-person glyph is drawn half
-            // the height of Headphones and wider than the segment holding it,
-            // so the two halves of the capsule never looked like a pair.
-            icon = Icons.Rounded.Person,
-            iconSize = PILL_PARTY_SIZE,
-            // The count is here and nowhere else: spoken, it is the whole
-            // point of the control; drawn, it would cost the capsule its
-            // symmetry for something the caption below already implies.
-            contentDescription = if (badge.inParty) {
-                stringResource(Res.string.listen_together_open_count, badge.members)
-            } else {
-                stringResource(Res.string.listen_together_open)
-            },
-            // Already in a party, this opens who's in it rather than the
-            // settings page directly; there is nothing to create or join once
-            // there is a party, so [onParty] only ever fires beforehand.
-            onClick = if (badge.inParty) onOpenMembers else onParty,
-            highlighted = badge.inParty,
-            trailingLabel = badge.members.takeIf { badge.inParty }?.toString(),
-        )
+        if (showParty || badge.inParty) {
+            PillDivider()
+            PillSegment(
+                // Person rather than Groups: the three-person glyph is drawn half
+                // the height of Headphones and wider than the segment holding it,
+                // so the two halves of the capsule never looked like a pair.
+                icon = Icons.Rounded.Person,
+                iconSize = PILL_PARTY_SIZE,
+                // The count is here and nowhere else: spoken, it is the whole
+                // point of the control; drawn, it would cost the capsule its
+                // symmetry for something the caption below already implies.
+                contentDescription = if (badge.inParty) {
+                    stringResource(Res.string.listen_together_open_count, badge.members)
+                } else {
+                    stringResource(Res.string.listen_together_open)
+                },
+                // Already in a party, this opens who's in it rather than the
+                // settings page directly; there is nothing to create or join once
+                // there is a party, so [onParty] only ever fires beforehand.
+                onClick = if (badge.inParty) onOpenMembers else onParty,
+                highlighted = badge.inParty,
+                trailingLabel = badge.members.takeIf { badge.inParty }?.toString(),
+            )
+        }
     }
 }
 
@@ -920,7 +953,7 @@ private fun PillSegment(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        val tint = Color.White.copy(alpha = if (highlighted) 1f else 0.75f)
+        val tint = Color.White.copy(alpha = if (highlighted) 1f else 0.88f)
         Crossfade(
             targetState = loading,
             animationSpec = tween(durationMillis = 200),
@@ -984,6 +1017,7 @@ internal fun OutputCaption(
     onOpenOutput: () -> Unit,
     /** Who's in it, before the settings page — see [ListenTogetherMembersSheet]. */
     onOpenMembers: () -> Unit,
+    isPodcast: Boolean = false,
 ) {
     val badge = rememberPartyBadge()
     val outputName = rememberAudioOutputName(accountName)
@@ -1009,7 +1043,7 @@ internal fun OutputCaption(
     // track under it is. The shine means the device is receiving this music
     // at the quality it was sent in.
     val streamIsHiRes = nerdStats?.isHiRes == true
-    val isHiResOutput = streamIsHiRes && routeCarriesHiRes
+    val isHiResOutput = !isPodcast && streamIsHiRes && routeCarriesHiRes
     // The host's first name, exactly as the output line already shortens the
     // account's — "Kushagra's Jam" alongside "Kushagra's Phone".
     val jamName = badge.hostFirstName
@@ -1031,8 +1065,16 @@ internal fun OutputCaption(
     } else {
         Text(
             text = if (badge.inParty) jamName else outputName,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = Color.White.copy(alpha = 0.55f),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.45f),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 4f,
+                ),
+            ),
+            color = Color.White.copy(alpha = 0.82f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1138,7 +1180,7 @@ private fun BottomGlyph(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        val tint = Color.White.copy(alpha = if (highlighted) 1f else 0.75f)
+        val tint = Color.White.copy(alpha = if (highlighted) 1f else 0.88f)
         if (icon != null) {
             Icon(
                 imageVector = icon,

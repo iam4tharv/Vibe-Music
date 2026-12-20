@@ -13,21 +13,12 @@ import com.music.vibe.playback.TransitionFilterProcessor
  * AudioBlock(Float32) -> SpatialAudioProcessor -> EqualizerProcessor
  *   -> TransitionFilterProcessor -> LoudnessProcessor -> AudioBlock(Float32)
  *
- * Operates purely on in-place Float32 audio blocks without intermediate fixed-point quantization,
- * preserving full dynamic range and headroom.
+ * When the native Rust SIMD library (`vibe_dsp_rs`) is loaded, executes all four stages in a
+ * single fused native pass with 64-bit internal SVF accumulators, per-sample gliding, and
+ * oversampled True-Peak limiting. Otherwise runs the upgraded 64-bit Kotlin processor chain.
  *
- * Loudness normalization is the last stage, and per sink on purpose: each
- * player levels the track *it* is playing, so the two sides of a crossfade are
- * each levelled for their own song — see [LoudnessProcessor]. Last because its
- * limiter has to see the signal every other stage has finished shaping.
- *
- * ## Staying out of the way
- *
- * Every stage here self-bypasses when its own setting is off, returning before
- * it reads a single sample rather than multiplying through by unity. With all
- * three idle the block leaves this class byte-identical to how it arrived,
- * which is what lets [PcmBoundary]'s power-of-two scaling round-trip 16- and
- * 24-bit integers unchanged — see `PrecisionAudioSink.publishOutputExactness`.
+ * When all stages are idle, returns immediately without modifying a single sample, preserving
+ * bit-exact pass-through for untouched lossless streams.
  */
 class DspChain(
     val spatial: SpatialAudioProcessor = SpatialAudioProcessor(),
@@ -38,6 +29,7 @@ class DspChain(
 
     private var currentSampleRate: Int = 0
     private var processCounter: Long = 0L
+    private var nativeHandle: Long = 0L
 
     override fun configure(sampleRate: Int, channelCount: Int) {
         this.currentSampleRate = sampleRate
@@ -45,6 +37,15 @@ class DspChain(
         equalizer.configure(sampleRate, channelCount)
         transition.configure(sampleRate, channelCount)
         loudness.configure(sampleRate, channelCount)
+
+        if (RustDspBridge.isLoaded) {
+            if (nativeHandle == 0L) {
+                nativeHandle = RustDspBridge.createDspChain()
+            }
+            if (nativeHandle != 0L) {
+                RustDspBridge.configureDspChain(nativeHandle, sampleRate, channelCount)
+            }
+        }
     }
 
     /** A new track has begun gaplessly on this sink; see [LoudnessProcessor.onStreamBoundary]. */
@@ -71,12 +72,37 @@ class DspChain(
                     val transitionOn = transition.isFiltering
                     Log.d(
                         TAG,
-                        "process() #$count frames=$frames sr=$sr " +
+                        "process() #$count engine=${RustDspBridge.engineLabel} frames=$frames sr=$sr " +
                             "spatial=$spatialOn eq=$eqOn transition=$transitionOn",
                     )
                 } catch (_: Throwable) {
                 }
             }
+        }
+
+        val handle = nativeHandle
+        if (handle != 0L && RustDspBridge.isLoaded) {
+            val handled = RustDspBridge.processDspChain(
+                handle = handle,
+                samples = block.samples,
+                frames = block.frameCount,
+                spatialEnabled = spatial.enabled,
+                eqGains = equalizer.targetGainsDbSnapshot,
+                eqQs = equalizer.targetQsSnapshot,
+                eqPreampDb = equalizer.targetPreampDbSnapshot,
+                eqBalance = equalizer.targetBalanceSnapshot,
+                lowPassHz = transition.targetLowPassHzSnapshot,
+                highPassHz = transition.targetHighPassHzSnapshot,
+                echoEngaged = transition.echoEngagedSnapshot,
+                echoDelaySec = transition.echoDelaySecondsSnapshot,
+                echoSend = transition.echoTargetSendSnapshot,
+                echoDry = transition.echoTargetDrySnapshot,
+                echoGen = transition.echoGenerationSnapshot,
+                loudGain = loudness.currentTargetGainSnapshot(),
+                loudTrim = loudness.currentTargetTrimSnapshot,
+                loudSnap = loudness.consumeSnapFlag(),
+            )
+            if (handled) return
         }
 
         spatial.process(block)
@@ -87,6 +113,8 @@ class DspChain(
 
     @Suppress("DEPRECATION")
     override fun flush() {
+        val handle = nativeHandle
+        if (handle != 0L) RustDspBridge.flushDspChain(handle)
         spatial.flush()
         equalizer.flush()
         transition.flush()
@@ -94,6 +122,11 @@ class DspChain(
     }
 
     override fun reset() {
+        val handle = nativeHandle
+        if (handle != 0L) {
+            RustDspBridge.destroyDspChain(handle)
+            nativeHandle = 0L
+        }
         processCounter = 0L
         spatial.reset()
         equalizer.reset()

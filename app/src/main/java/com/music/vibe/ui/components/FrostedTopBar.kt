@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -73,6 +74,7 @@ import kotlinx.coroutines.launch
 import com.music.vibe.R
 import com.music.vibe.data.model.Account
 import com.music.vibe.data.settings.AppSettings
+import com.music.vibe.ui.theme.NeonGlassTokens
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
@@ -415,7 +417,11 @@ private fun Modifier.artworkActionEdgePadding(): Modifier = layout { measurable,
     }
 }
 
-/** The navbar's exact material choice, reusable by every floating top control. */
+/**
+ * Uses [lightweightLiquidGlass] (translucent tint + Fresnel rim without live
+ * backdrop re-rendering) so top-bar floating buttons never exceed the 1–2 live
+ * glass surface budget reserved for the bottom bar / mini player.
+ */
 @OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 private fun artworkPageSurface(
@@ -423,24 +429,24 @@ private fun artworkPageSurface(
     hazeState: HazeState?,
 ): Modifier {
     val container = MaterialTheme.colorScheme.surface
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val performanceTranslucent = shouldUsePerformanceTranslucentSurface()
     val useLiquidGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
 
     return Modifier
         .clip(shape)
         .then(
             when {
-                useLiquidGlass -> Modifier.liquidGlass(shape)
-                reduceDynamicBlur || hazeState == null -> Modifier.background(container)
+                useLiquidGlass || performanceTranslucent || hazeState == null ->
+                    Modifier.lightweightLiquidGlass(
+                        shape = shape,
+                        fallbackColor = container.copy(alpha = 0.88f),
+                    )
                 else -> Modifier.optimizedHazeEffect(
                     state = hazeState,
                     style = HazeMaterials.regular(container),
                 )
             },
         )
-        // Keep the same explicit hairline as FloatingBottomBar. Liquid glass
-        // also has its refractive highlight, but the navbar retains this edge
-        // so these surfaces do as well.
         .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
 }
 
@@ -485,32 +491,43 @@ fun TopBarAccountButton(
                 )
             },
     ) {
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         val photo = account?.thumbnailUrl
-        if (photo != null) {
-            AsyncImage(
-                model = photo,
-                contentDescription = stringResource(R.string.switch_account),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(AVATAR_SIZE)
-                    .clip(CircleShape)
-                    .thumbnailBorder(CircleShape),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(AVATAR_SIZE)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .thumbnailBorder(CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Person,
+        Box(
+            modifier = Modifier
+                .size(ACCOUNT_RING_SIZE)
+                .clip(CircleShape)
+                .border(1.75.dp, NeonGlassTokens.RingBrush, CircleShape)
+                .padding(3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (photo != null) {
+                AsyncImage(
+                    model = rememberSizedArtworkRequest(photo),
                     contentDescription = stringResource(R.string.switch_account),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(AVATAR_SIZE)
+                        .clip(CircleShape),
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(AVATAR_SIZE)
+                        .clip(CircleShape)
+                        .background(
+                            if (isDark) Color(0xFF1B1A26).copy(alpha = 0.92f)
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Person,
+                        contentDescription = stringResource(R.string.switch_account),
+                        tint = if (isDark) Color.White.copy(alpha = 0.84f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
             }
         }
     }
@@ -604,3 +621,4 @@ private val PUCK_OVERSHOOT = 20.dp
  * glyph does, and at 24 it sat heavier in the bar than the wordmark opposite it.
  */
 private val AVATAR_SIZE = 28.dp
+private val ACCOUNT_RING_SIZE = 34.dp

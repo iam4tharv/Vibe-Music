@@ -97,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.music.vibe.ui.components.rememberSizedArtworkRequest
 import com.music.vibe.data.model.CARD_ART_PX
 import com.music.vibe.data.model.ROW_ART_PX
 import com.music.vibe.data.model.Song
@@ -631,7 +632,11 @@ private fun SongsTab(
                     modifier = Modifier.padding(horizontal = 0.dp, vertical = 10.dp),
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                items = songs,
+                key = { index, song -> "${song.videoId}_$index" },
+                contentType = { _, _ -> "local_song_grid" },
+            ) { index, song ->
                 SongGridCard(
                     song = song,
                     selected = song.videoId in selectedIds,
@@ -656,7 +661,11 @@ private fun SongsTab(
                     title = pluralStringResource(R.plurals.song_count_plural, songs.size, songs.size),
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                items = songs,
+                key = { index, song -> "${song.videoId}_$index" },
+                contentType = { _, _ -> "local_song_row" },
+            ) { index, song ->
                 SongRow(
                     song = song,
                     selected = song.videoId in selectedIds,
@@ -718,7 +727,7 @@ private fun SongGridCard(
             )
             if (song.thumbnailUrl != null) {
                 AsyncImage(
-                    model = song.thumbnailUrl.artworkAt(CARD_ART_PX),
+                    model = rememberSizedArtworkRequest(song.thumbnailUrl, CARD_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -783,7 +792,11 @@ private fun ArtistsTab(
                     modifier = Modifier.padding(horizontal = 0.dp, vertical = 10.dp),
                 )
             }
-            items(artists, key = { it.key }) { (artist, artistSongs) ->
+            items(
+                items = artists,
+                key = { it.key },
+                contentType = { "local_artist_grid" },
+            ) { (artist, artistSongs) ->
                 ArtistGridCard(
                     name = artist,
                     songCount = artistSongs.size,
@@ -806,7 +819,11 @@ private fun ArtistsTab(
                     title = pluralStringResource(R.plurals.artist_count, artists.size, artists.size),
                 )
             }
-            items(artists, key = { it.key }) { (artist, artistSongs) ->
+            items(
+                items = artists,
+                key = { it.key },
+                contentType = { "local_artist_row" },
+            ) { (artist, artistSongs) ->
                 ArtistRow(
                     name = artist,
                     songCount = artistSongs.size,
@@ -856,7 +873,7 @@ private fun ArtistRow(
             )
             if (thumbnailUrl != null) {
                 AsyncImage(
-                    model = thumbnailUrl.artworkAt(ROW_ART_PX),
+                    model = rememberSizedArtworkRequest(thumbnailUrl, ROW_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -923,7 +940,7 @@ private fun ArtistGridCard(
             )
             if (thumbnailUrl != null) {
                 AsyncImage(
-                    model = thumbnailUrl.artworkAt(CARD_ART_PX),
+                    model = rememberSizedArtworkRequest(thumbnailUrl, CARD_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -1078,7 +1095,11 @@ private fun AlbumsTab(
                     )
                 }
             }
-            items(albums, key = { it.key }) { entry ->
+            items(
+                items = albums,
+                key = { it.key },
+                contentType = { "local_album_grid" },
+            ) { entry ->
                 AlbumGridCard(
                     entry = entry,
                     selected = entry.key in selectedKeys,
@@ -1107,7 +1128,11 @@ private fun AlbumsTab(
                     )
                 }
             }
-            items(albums, key = { it.key }) { entry ->
+            items(
+                items = albums,
+                key = { it.key },
+                contentType = { "local_album_row" },
+            ) { entry ->
                 AlbumRow(
                     entry = entry,
                     selected = entry.key in selectedKeys,
@@ -1162,7 +1187,7 @@ private fun AlbumGridCard(
             val cardArt = entry.thumbnailUrl ?: fetchedArt
             if (cardArt != null) {
                 AsyncImage(
-                    model = cardArt.artworkAt(CARD_ART_PX),
+                    model = rememberSizedArtworkRequest(cardArt, CARD_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1295,7 +1320,7 @@ private fun CollectionArtwork(url: String?, playlist: Boolean, size: Dp) {
         )
         if (url != null) {
             AsyncImage(
-                model = url.artworkAt(ROW_ART_PX),
+                model = rememberSizedArtworkRequest(url, ROW_ART_PX),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -1359,7 +1384,7 @@ private fun DrillDownHeader(
             )
             artworkUrl?.let { artwork ->
                 AsyncImage(
-                    model = artwork.artworkAt(CARD_ART_PX),
+                    model = rememberSizedArtworkRequest(artwork, CARD_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1498,7 +1523,11 @@ private fun DrillDownSongList(
                     onShuffle = onShuffle,
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                items = songs,
+                key = { index, song -> "${song.videoId}_$index" },
+                contentType = { _, _ -> "drilldown_song_grid" },
+            ) { index, song ->
                 SongGridCard(
                     song = song,
                     selected = song.videoId in selectedIds,
@@ -1533,7 +1562,11 @@ private fun DrillDownSongList(
                     onShuffle = onShuffle,
                 )
             }
-            itemsIndexed(songs, key = { index, song -> "${song.videoId}_$index" }) { index, song ->
+            itemsIndexed(
+                items = songs,
+                key = { index, song -> "${song.videoId}_$index" },
+                contentType = { _, _ -> "drilldown_song_row" },
+            ) { index, song ->
                 SongRow(
                     song = song,
                     selected = song.videoId in selectedIds,

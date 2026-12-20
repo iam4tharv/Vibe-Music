@@ -1117,6 +1117,16 @@
 
     <string name="eq_preset_late_night">Late night</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dance</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Custom</string>
 
     <string name="translation_language">Translation language</string>
@@ -1271,4 +1281,93 @@
     <string name="lyrics_original_title_desc">先還原 YouTube 原標題再搜歌詞，翻譯過的標題也能找到</string>
     <string name="sleep_timer_custom">自訂</string>
     <string name="start_sleep_timer">啟動睡眠定時器</string>
+    <string name="add_to_episodes_for_later">新增至「稍後收聽單集」</string>
+    <string name="audiobook_chapter_count">%1$d 章</string>
+    <string name="audiobook_chapters">章節</string>
+    <string name="audiobook_no_chapters">找不到此書的章節。</string>
+    <string name="audiobook_read_by">朗讀者：%1$s</string>
+    <string name="audiobooks">有聲書</string>
+    <string name="audiobooks_empty">找不到書籍。</string>
+    <string name="audiobooks_loading">正在載入書籍…</string>
+    <string name="audiobooks_search_hint">搜尋書籍</string>
+    <string name="audiobooks_subtitle">公有領域書籍，有聲朗讀</string>
+    <string name="best_part_not_found">找不到 %1$s 的精彩片段</string>
+    <string name="continue_listening">繼續收聽</string>
+    <string name="continue_listening_empty">尚未播放任何內容。</string>
+    <string name="continue_listening_removed">已從「繼續收聽」移除</string>
+    <string name="download_all_episodes">下載所有單集</string>
+    <string name="download_book_confirm">下載 %1$d 章？</string>
+    <string name="download_book_started">正在下載 %1$d 章</string>
+    <string name="download_episode">下載單集</string>
+    <string name="download_episodes_confirm">下載 %1$d 集？</string>
+    <string name="download_episodes_started">正在下載 %1$d 集</string>
+    <string name="download_whole_book">下載整本書</string>
+    <string name="episode_options">單集選項</string>
+    <string name="episodes_for_later">稍後收聽單集</string>
+    <string name="like_episode">喜歡單集</string>
+    <string name="liked_podcasts">喜歡的 Podcast</string>
+    <string name="liquid_glass_blur">霧面模糊</string>
+    <string name="liquid_glass_blur_clear">清晰</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">色散效果</string>
+    <string name="liquid_glass_refraction">折射深度</string>
+    <string name="liquid_glass_reset">重設 Liquid Glass 預設值</string>
+    <string name="liquid_glass_tilt_highlight">傾斜感應高光</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">傾斜手機時移動玻璃邊緣光暈</string>
+    <string name="media_listened">已收聽</string>
+    <string name="media_resume">繼續播放 %1$s</string>
+    <string name="monthly_views">%1$s 每月觀看次數</string>
+    <string name="newest_first">由新到舊</string>
+    <string name="notification_action_next">下一首</string>
+    <string name="notification_action_previous">上一首</string>
+    <string name="notification_ready_to_play">準備播放</string>
+    <string name="notification_tap_play_to_start">點選播放開始收聽</string>
+    <string name="oldest_first">由舊到新</string>
+    <string name="play_from_best_part">從精彩片段播放</string>
+    <string name="podcast_episodes_empty">此訂閱來源沒有單集。</string>
+    <string name="podcast_episodes_loading">正在載入單集…</string>
+    <string name="podcasts">Podcast</string>
+    <string name="podcasts_empty">目前沒有 Podcast。在 YouTube Music 追蹤節目後就會顯示在這裡。</string>
+    <string name="podcasts_enabled_subtitle">關閉分頁、推薦架與搜尋篩選器。裝置上已下載的內容將會保留。</string>
+    <string name="release_action_community">加入社群</string>
+    <string name="release_action_continue">繼續聽音樂</string>
+    <string name="release_action_donate">透過 UPI 贊助</string>
+    <string name="release_action_get_started">開始使用</string>
+    <string name="release_action_hide_changelog">隱藏更新紀錄</string>
+    <string name="release_action_star">在 GitHub 給星</string>
+    <string name="release_action_view_changelog">查看更新紀錄</string>
+    <string name="release_banner_content_description">Vibe Music 新版本展示橫幅</string>
+    <string name="release_subtitle_fresh">無損音訊播放器 · v%1$s</string>
+    <string name="release_subtitle_update">已更新就緒 · v%1$s</string>
+    <string name="release_view_github_releases">在 GitHub 查看完整更新紀錄</string>
+    <string name="remove_from_continue_listening">從「繼續收聽」移除</string>
+    <string name="remove_from_episodes_for_later">從「稍後收聽單集」移除</string>
+    <string name="search_continue_listening">搜尋單集或節目</string>
+    <string name="search_podcasts">搜尋 Podcast</string>
+    <string name="settings_best_part">精彩片段</string>
+    <string name="settings_best_part_subtitle">在歌曲亮點處顯示快速跳轉按鈕與進度條標記</string>
+    <string name="settings_category_podcasts">Podcast</string>
+    <string name="smart_download">智慧下載</string>
+    <string name="smart_download_cover">這一集與接下來的幾集</string>
+    <string name="smart_download_started">正在下載 %1$d 集</string>
+    <string name="unlike_episode">取消喜歡單集</string>
+    <string name="welcome_to_vibe_music">歡迎使用 Vibe Music</string>
+    <string name="whats_new_in_vibe_music">%1$s 新功能</string>
+    <string name="your_best_part">你的精彩片段</string>
+    <string name="your_shows">你的節目</string>
+    <string-array name="release_highlights">
+        <item>背景匯入 Spotify：支援進度通知與部分儲存，在背景比對超過 200 首曲目的播放清單與專輯。</item>
+        <item>智慧播放清單：自動更新最常播放（30 天）、最近新增與遺忘最愛的動態合輯。</item>
+        <item>批次曲目操作：長按或點選「選取」，一次下載、加入待播清單、加入播放清單或移除多首曲目。</item>
+        <item>完整帳號與服務備份：流暢備份與還原 YouTube Music 登入、工作階段與已連結服務憑證。</item>
+        <item>強化音訊與介面細節：採用 SQLite 記錄播放歷程與下載、瞬間啟動與更細緻的無損播放體驗。</item>
+    </string-array>
+    <string name="podcast_video_enabled">Podcast 影片</string>
+    <string name="podcast_video_enabled_subtitle">為包含影片的單集播放影片。關閉以節省行動數據或僅聽音訊。</string>
+    <string name="podcast_video_on">開啟</string>
+    <string name="podcast_video_off">關閉</string>
+    <string name="podcast_switch_to_audio">切換為純音訊</string>
+    <string name="podcast_watch_video">觀看影片</string>
+    <string name="podcast_keep_your_place">保留目前進度</string>
+    <string name="podcast_video_badge_short">影片</string>
 </resources>

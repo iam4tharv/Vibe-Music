@@ -35,6 +35,8 @@ data class Song(
     val artist: String,
     val thumbnailUrl: String?,
     val durationText: String? = null,
+    /** Publish date as the feed stated it (podcast episodes / audiobook chapters). */
+    val publishedDate: String? = null,
     /** Browse ids lifted from the row, used by the long-press actions. */
     val artistId: String? = null,
     /**
@@ -128,6 +130,12 @@ data class Song(
     val playbackSourceId: String? = null,
     /** Track index within the album or media collection, if known. */
     val trackNumber: Int? = null,
+    /**
+     * Direct HTTP(S) video stream URL for RSS/Atom podcast episodes that carry a
+     * video feed (either as a video enclosure or alternate media:content /
+     * podcast:alternateEnclosure). Null for audio-only RSS shows and YouTube items.
+     */
+    val podcastVideoUrl: String? = null,
 ) {
     /** Legacy derived property: true if and only if [queueTier] is [QueueTier.AUTOPLAY]. */
     val fromAutoplay: Boolean get() = queueTier == QueueTier.AUTOPLAY
@@ -159,12 +167,15 @@ data class Song(
         playbackSourceType: PlaybackSourceType? = null,
         playbackSourceId: String? = null,
         trackNumber: Int? = null,
+        publishedDate: String? = null,
+        podcastVideoUrl: String? = null,
     ) : this(
         videoId = videoId,
         title = title,
         artist = artist,
         thumbnailUrl = thumbnailUrl,
         durationText = durationText,
+        publishedDate = publishedDate,
         artistId = artistId,
         artists = artists,
         albumId = albumId,
@@ -186,8 +197,39 @@ data class Song(
         playbackSourceType = playbackSourceType,
         playbackSourceId = playbackSourceId,
         trackNumber = trackNumber,
+        podcastVideoUrl = podcastVideoUrl,
     )
 }
+
+/**
+ * True when this track is a podcast episode or audiobook chapter (either streamed
+ * directly from an RSS/Archive HTTP audio URL, carrying a feed publication date,
+ * or started from the Podcasts/Audiobook source).
+ */
+val Song.isPodcastOrAudiobook: Boolean
+    get() = videoId.startsWith("http://", ignoreCase = true) ||
+        videoId.startsWith("https://", ignoreCase = true) ||
+        publishedDate != null ||
+        playbackSourceType == PlaybackSourceType.PODCASTS ||
+        playbackSource.equals("Podcast", ignoreCase = true) ||
+        playbackSource.equals("Audiobook", ignoreCase = true)
+
+/**
+ * True when this podcast episode has a video feed available (either a direct
+ * RSS/Atom video URL or a YouTube Music video podcast episode).
+ *
+ * Audio-only RSS shows and RSS-ingested square-art shows return false and
+ * simply play as audio.
+ */
+val Song.hasPodcastVideo: Boolean
+    get() = isPodcastOrAudiobook && (
+        !podcastVideoUrl.isNullOrBlank() ||
+            (
+                isVideoOrigin &&
+                    !videoId.startsWith("http://", ignoreCase = true) &&
+                    !videoId.startsWith("https://", ignoreCase = true)
+                )
+        )
 
 /**
  * Artwork at a given pixel size.
@@ -261,7 +303,7 @@ fun String?.durationMillis(): Long {
 /** As [Song.artworkAt], for artwork that isn't a track's. */
 fun String?.artworkAt(px: Int): String? = this?.replace(SIZE_HINT, "w$px-h$px")
 
-private val SIZE_HINT = Regex("""w\d+-h\d+""")
+private val SIZE_HINT = Regex("""(?<=[=\-/])w\d+-h\d+""")
 
 /**
  * Artwork for a list row — 52dp at most, so about 140px on a 3x screen.
@@ -297,7 +339,7 @@ const val NOTIFICATION_ART_PX = 544
 const val PLAYER_ART_PX = 1200
 
 @Serializable
-enum class BrowseType { ALBUM, ARTIST, PLAYLIST, OTHER }
+enum class BrowseType { ALBUM, ARTIST, PLAYLIST, PODCAST, OTHER }
 
 /** A queue-level origin shown above Now Playing, in the style of Spotify. */
 @Serializable
@@ -307,6 +349,7 @@ enum class PlaybackSourceType {
     HISTORY,
     REPLAY,
     EXPLORE,
+    PODCASTS,
     BROWSE,
     SHARED_LINK,
     QUEUE,
@@ -337,6 +380,8 @@ enum class SearchFilter(val label: String, val params: String?) {
     ALBUMS("Albums", "EgWKAQIYAWoKEAkQChAFEAMQBA=="),
     ARTISTS("Artists", "EgWKAQIgAWoKEAkQChAFEAMQBA=="),
     PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQChAFEAMQBA=="),
+    /** Not a YouTube filter — searched against the Apple podcast catalogue instead. */
+    PODCASTS("Podcasts", null),
 }
 
 /** A card in a home-feed carousel: either a track (videoId) or an album/playlist (browseId). */

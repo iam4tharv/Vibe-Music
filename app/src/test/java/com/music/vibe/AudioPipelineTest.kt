@@ -4,6 +4,12 @@ import android.media.AudioFormat
 import com.music.vibe.data.NerdStats
 import com.music.vibe.data.sources.StreamFormat
 import com.music.vibe.playback.AudioOutputStatus
+import com.music.vibe.playback.audio.DirectAudioProbe
+import com.music.vibe.playback.audio.FallbackReason
+import com.music.vibe.playback.audio.OutputNegotiator
+import com.music.vibe.playback.audio.PcmBoundary
+import com.music.vibe.playback.audio.PcmEncoding
+import com.music.vibe.playback.audio.TransportType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -322,6 +328,434 @@ class AudioPipelineTest {
         chain.loudness.gainFor = { 1f }
         chain.loudness.flush()
         assertFalse("Unity loudness gain after flush must allow zero-copy bypass", chain.isAnyActive())
+    }
+
+    // ── Bit-by-Bit Audio Path Verification ────────────────────────────────
+
+    @Test
+    fun `PcmBoundary transferDirect preserves all bits across 16 24 and 32 bit encodings`() {
+        // 16-bit exact raw copy
+        val in16 = java.nio.ByteBuffer.allocateDirect(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val out16 = java.nio.ByteBuffer.allocateDirect(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val samples16 = shortArrayOf(0x1234, -0x8000, 0x7FFF, 0x0001)
+        samples16.forEach { in16.putShort(it) }
+        in16.flip()
+        val frames16 = PcmBoundary.transferDirect(in16, PcmEncoding.PCM_16BIT, out16, PcmEncoding.PCM_16BIT, 2, 2)
+        assertEquals(2, frames16)
+        out16.flip()
+        samples16.forEach { expected -> assertEquals(expected, out16.getShort()) }
+
+        // 24-bit packed exact raw copy (including odd LSBs)
+        val in24 = java.nio.ByteBuffer.allocateDirect(6).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val out24 = java.nio.ByteBuffer.allocateDirect(6).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val bytes24 = byteArrayOf(0x01, 0x23, 0x45, 0x7F.toByte(), 0xFF.toByte(), 0x80.toByte())
+        in24.put(bytes24).flip()
+        val frames24 = PcmBoundary.transferDirect(in24, PcmEncoding.PCM_24BIT_PACKED, out24, PcmEncoding.PCM_24BIT_PACKED, 2, 1)
+        assertEquals(1, frames24)
+        out24.flip()
+        val actual24 = ByteArray(6)
+        out24.get(actual24)
+        assertTrue(bytes24.contentEquals(actual24))
+
+        // 32-bit integer exact raw copy (proves lowest 8 LSBs lost by Float32 are untouched!)
+        val in32 = java.nio.ByteBuffer.allocateDirect(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val out32 = java.nio.ByteBuffer.allocateDirect(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val samples32 = intArrayOf(0x12345678, 0x00000001, Int.MIN_VALUE, Int.MAX_VALUE)
+        samples32.forEach { in32.putInt(it) }
+        in32.flip()
+        val frames32 = PcmBoundary.transferDirect(in32, PcmEncoding.PCM_32BIT, out32, PcmEncoding.PCM_32BIT, 2, 2)
+        assertEquals(2, frames32)
+        out32.flip()
+        samples32.forEach { expected -> assertEquals(expected, out32.getInt()) }
+    }
+
+    @Test
+    fun `PcmBoundary transferDirect performs lossless MSB integer widening without Float32`() {
+        // 16-bit -> 24-bit packed: [b0, b1] -> [0x00, b0, b1]
+        val in16 = java.nio.ByteBuffer.allocateDirect(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        in16.putShort(0x1234).putShort((-0x0102).toShort()).flip()
+        val out24 = java.nio.ByteBuffer.allocateDirect(6).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(1, PcmBoundary.transferDirect(in16, PcmEncoding.PCM_16BIT, out24, PcmEncoding.PCM_24BIT_PACKED, 2, 1))
+        out24.flip()
+        assertEquals(0x00.toByte(), out24.get())
+        assertEquals(0x34.toByte(), out24.get())
+        assertEquals(0x12.toByte(), out24.get())
+
+        // 24-bit packed -> 32-bit int: [0x55, 0x66, 0x77] -> 0x77665500
+        val in24 = java.nio.ByteBuffer.allocateDirect(6).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        in24.put(byteArrayOf(0x55, 0x66, 0x77, 0x01, 0x02, 0x80.toByte())).flip()
+        val out32 = java.nio.ByteBuffer.allocateDirect(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(1, PcmBoundary.transferDirect(in24, PcmEncoding.PCM_24BIT_PACKED, out32, PcmEncoding.PCM_32BIT, 2, 1))
+        out32.flip()
+        assertEquals(0x77665500, out32.getInt())
+        assertEquals(0x80020100.toInt(), out32.getInt())
+    }
+
+    @Test
+    fun `PrecisionAudioSink passes 16 24 and 32 bit PCM bit-identically into bitPerfectSink`() {
+        val bitPerfectSink = RecordingAudioSink(supportedEncodings = setOf(
+            androidx.media3.common.C.ENCODING_PCM_16BIT,
+            androidx.media3.common.C.ENCODING_PCM_24BIT,
+            androidx.media3.common.C.ENCODING_PCM_32BIT,
+            androidx.media3.common.C.ENCODING_PCM_FLOAT,
+        ))
+        val delegateSink = RecordingAudioSink(supportedEncodings = setOf(
+            androidx.media3.common.C.ENCODING_PCM_16BIT,
+            androidx.media3.common.C.ENCODING_PCM_FLOAT,
+        ))
+        val chain = com.music.vibe.playback.audio.DspChain()
+        var mixerPinned: Triple<Int, Int, com.music.vibe.playback.audio.PcmEncoding>? = null
+
+        val sink = com.music.vibe.playback.audio.PrecisionAudioSink(
+            delegate = delegateSink,
+            dspChain = chain,
+            enableFloatOutput = true,
+            preferredOutputEncodingProvider = { fmt ->
+                com.music.vibe.playback.audio.PrecisionAudioSink.mapToPcmEncoding(fmt.pcmEncoding)
+            },
+            bitPerfectModeProvider = { true },
+            isAudible = { false },
+            bitPerfectSink = bitPerfectSink,
+            onBeforeConfigureDirectTrack = { sr, ch, enc -> mixerPinned = Triple(sr, ch, enc) },
+        )
+
+        // Verify 32-bit integer PCM reaches bitPerfectSink untouched (zero Float32 loss)
+        val format32 = androidx.media3.common.Format.Builder()
+            .setSampleMimeType(androidx.media3.common.MimeTypes.AUDIO_RAW)
+            .setSampleRate(96000)
+            .setChannelCount(2)
+            .setPcmEncoding(androidx.media3.common.C.ENCODING_PCM_32BIT)
+            .build()
+        sink.configure(androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig.Builder(format32).build())
+
+        assertTrue(sink.isPrecisionActive)
+        assertTrue(sink.usingBitPerfectSink)
+        assertEquals(com.music.vibe.playback.audio.PcmEncoding.PCM_32BIT, sink.targetOutputEncoding)
+        assertEquals(Triple(96000, 2, com.music.vibe.playback.audio.PcmEncoding.PCM_32BIT), mixerPinned)
+        assertEquals(androidx.media3.common.C.ENCODING_PCM_32BIT, bitPerfectSink.configuredFormat?.pcmEncoding)
+
+        val expected32 = byteArrayOf(
+            0x01, 0x02, 0x03, 0x7F,
+            0x78, 0x56, 0x34, 0x12,
+            0xFF.toByte(), 0x00, 0xAA.toByte(), 0x80.toByte(),
+            0x11, 0x22, 0x33, 0x44,
+        )
+        val buf32 = java.nio.ByteBuffer.allocateDirect(expected32.size)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf32.put(expected32).flip()
+        assertTrue(sink.handleBuffer(buf32, 0L, 1))
+        assertTrue(expected32.contentEquals(bitPerfectSink.capturedBytes.toByteArray()))
+        assertTrue(delegateSink.capturedBytes.isEmpty())
+
+        // Verify 24-bit packed PCM reaches bitPerfectSink untouched
+        bitPerfectSink.reset()
+        val format24 = androidx.media3.common.Format.Builder()
+            .setSampleMimeType(androidx.media3.common.MimeTypes.AUDIO_RAW)
+            .setSampleRate(192000)
+            .setChannelCount(2)
+            .setPcmEncoding(androidx.media3.common.C.ENCODING_PCM_24BIT)
+            .build()
+        sink.configure(androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig.Builder(format24).build())
+        assertEquals(androidx.media3.common.C.ENCODING_PCM_24BIT, bitPerfectSink.configuredFormat?.pcmEncoding)
+        val expected24 = byteArrayOf(0x01, 0x23, 0x45, 0x67, 0x89.toByte(), 0x7B)
+        val buf24 = java.nio.ByteBuffer.allocateDirect(expected24.size)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf24.put(expected24).flip()
+        assertTrue(sink.handleBuffer(buf24, 0L, 1))
+        assertTrue(expected24.contentEquals(bitPerfectSink.capturedBytes.toByteArray()))
+    }
+
+    @Test
+    fun `PrecisionAudioSink cascades cleanly to Float32 or PCM16 if bitPerfectSink rejects 32-bit configure`() {
+        val flakyBitPerfectSink = RecordingAudioSink(
+            supportedEncodings = setOf(
+                androidx.media3.common.C.ENCODING_PCM_32BIT,
+                androidx.media3.common.C.ENCODING_PCM_FLOAT,
+                androidx.media3.common.C.ENCODING_PCM_16BIT,
+            ),
+            throwOnConfigureEncodings = setOf(androidx.media3.common.C.ENCODING_PCM_32BIT),
+        )
+        val delegateSink = RecordingAudioSink(
+            supportedEncodings = setOf(
+                androidx.media3.common.C.ENCODING_PCM_FLOAT,
+                androidx.media3.common.C.ENCODING_PCM_16BIT,
+            ),
+        )
+        val sink = com.music.vibe.playback.audio.PrecisionAudioSink(
+            delegate = delegateSink,
+            dspChain = com.music.vibe.playback.audio.DspChain(),
+            enableFloatOutput = true,
+            preferredOutputEncodingProvider = { com.music.vibe.playback.audio.PcmEncoding.PCM_32BIT },
+            bitPerfectModeProvider = { true },
+            isAudible = { false },
+            bitPerfectSink = flakyBitPerfectSink,
+        )
+
+        val format32 = androidx.media3.common.Format.Builder()
+            .setSampleMimeType(androidx.media3.common.MimeTypes.AUDIO_RAW)
+            .setSampleRate(96000)
+            .setChannelCount(2)
+            .setPcmEncoding(androidx.media3.common.C.ENCODING_PCM_32BIT)
+            .build()
+        sink.configure(androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig.Builder(format32).build())
+
+        assertTrue(sink.isPrecisionActive)
+        assertEquals(com.music.vibe.playback.audio.PcmEncoding.PCM_FLOAT, sink.targetOutputEncoding)
+    }
+
+    @Test
+    fun `PrecisionAudioSink propagates play called before configure to bitPerfectSink and fallback sinks`() {
+        val bitPerfectSink = RecordingAudioSink(
+            supportedEncodings = setOf(
+                androidx.media3.common.C.ENCODING_PCM_16BIT,
+                androidx.media3.common.C.ENCODING_PCM_24BIT,
+            ),
+        )
+        val delegateSink = RecordingAudioSink(
+            supportedEncodings = setOf(
+                androidx.media3.common.C.ENCODING_PCM_16BIT,
+                androidx.media3.common.C.ENCODING_PCM_FLOAT,
+            ),
+        )
+        val chain = com.music.vibe.playback.audio.DspChain()
+        val sink = com.music.vibe.playback.audio.PrecisionAudioSink(
+            delegate = delegateSink,
+            dspChain = chain,
+            enableFloatOutput = false,
+            bitPerfectModeProvider = { false },
+            isAudible = { false },
+            bitPerfectSink = bitPerfectSink,
+        )
+
+        // MediaCodecAudioRenderer.onStarted() invokes play() BEFORE configure() selects bitPerfectSink.
+        sink.play()
+        assertTrue(delegateSink.isPlaying)
+        assertFalse(bitPerfectSink.isPlaying)
+
+        val pcm16 = androidx.media3.common.Format.Builder()
+            .setSampleMimeType(androidx.media3.common.MimeTypes.AUDIO_RAW)
+            .setSampleRate(44100)
+            .setChannelCount(2)
+            .setPcmEncoding(androidx.media3.common.C.ENCODING_PCM_16BIT)
+            .build()
+        sink.configure(androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig.Builder(pcm16).build())
+
+        // Newly activated bitPerfectSink MUST immediately be started so AudioTrack does not stall in STATE_STOPPED.
+        assertTrue(sink.usingBitPerfectSink)
+        assertTrue(bitPerfectSink.isPlaying)
+        assertFalse(delegateSink.isPlaying)
+
+        // Switching back to delegate (e.g., when DSP or skip-silence activates) must keep delegate playing.
+        sink.setSkipSilenceEnabled(true)
+        sink.configure(androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig.Builder(pcm16).build())
+        assertFalse(sink.usingBitPerfectSink)
+        assertTrue(delegateSink.isPlaying)
+        assertFalse(bitPerfectSink.isPlaying)
+
+        // Pausing stops the active sink, and a subsequent configure must NOT spuriously start playback.
+        sink.pause()
+        assertFalse(delegateSink.isPlaying)
+        sink.setSkipSilenceEnabled(false)
+        sink.configure(androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig.Builder(pcm16).build())
+        assertTrue(sink.usingBitPerfectSink)
+        assertFalse(bitPerfectSink.isPlaying)
+    }
+
+    @Test
+    fun `OutputNegotiator preserves exact USB bit-perfect and direct 16 24 32 bit encodings`() {
+        // 1. USB Bit-Perfect DAC reporting 24-bit mixer matches PCM_24BIT_PACKED even when mode = FLOAT_32
+        val usbBp24 = OutputNegotiator.negotiate(
+            source = com.music.vibe.playback.audio.SourceDescriptor("audio/flac", 96000, 2, 24),
+            decoderName = "c2.android.flac.decoder",
+            sampleRateHz = 96000,
+            channelCount = 2,
+            routeKind = com.music.vibe.playback.AudioRouting.Kind.USB,
+            deviceName = "USB Hi-Res DAC",
+            advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED),
+            advertisedSampleRates = listOf(44100, 48000, 96000),
+            requestedMode = com.music.vibe.data.settings.OutputPcmMode.FLOAT_32,
+            directSupport = DirectAudioProbe.DirectSupport(
+                isDirectSupported = true,
+                isOffloadSupported = false,
+                supportsFloat = false,
+                supportsPcm32 = false,
+                supportsPcm24 = true,
+                supportsPcm16 = true,
+                isBitPerfectMixerSupported = true,
+                isBitPerfectMixerActive = true,
+                bitPerfectEncoding = AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                bitPerfectSampleRateHz = 96000,
+                description = "Bit-Perfect USB",
+            ),
+            delegateSupportsFloat = true,
+            delegateSupportsPcm24 = true,
+            delegateSupportsPcm32 = true,
+        )
+        assertEquals(TransportType.BIT_PERFECT_USB, usbBp24.output.transport)
+        assertEquals(PcmEncoding.PCM_24BIT_PACKED, usbBp24.output.encoding)
+        assertEquals(96000, usbBp24.output.sampleRateHz)
+        assertEquals(FallbackReason.NONE, usbBp24.output.fallbackReason)
+
+        // 2. Direct Wired/HDMI 32-bit integer route selects PCM_32BIT natively
+        val direct32 = OutputNegotiator.negotiate(
+            source = com.music.vibe.playback.audio.SourceDescriptor("audio/flac", 192000, 2, 32),
+            decoderName = "FFmpeg",
+            sampleRateHz = 192000,
+            channelCount = 2,
+            routeKind = com.music.vibe.playback.AudioRouting.Kind.WIRED,
+            deviceName = "Wired Hi-Res",
+            advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_32BIT),
+            advertisedSampleRates = listOf(192000),
+            requestedMode = com.music.vibe.data.settings.OutputPcmMode.FLOAT_32,
+            directSupport = DirectAudioProbe.DirectSupport(
+                isDirectSupported = true,
+                isOffloadSupported = false,
+                supportsFloat = true,
+                supportsPcm32 = true,
+                supportsPcm24 = true,
+                supportsPcm16 = true,
+                description = "Direct 32-bit",
+            ),
+            delegateSupportsFloat = true,
+            delegateSupportsPcm24 = true,
+            delegateSupportsPcm32 = true,
+        )
+        assertEquals(TransportType.AUDIO_TRACK_DIRECT, direct32.output.transport)
+        assertEquals(PcmEncoding.PCM_32BIT, direct32.output.encoding)
+        assertEquals(FallbackReason.NONE, direct32.output.fallbackReason)
+
+        // 3. Direct 16-bit lossless track prefers exact PCM_16BIT with NONE fallback
+        val direct16 = OutputNegotiator.negotiate(
+            source = com.music.vibe.playback.audio.SourceDescriptor("audio/flac", 44100, 2, 16),
+            decoderName = "c2.android.flac.decoder",
+            sampleRateHz = 44100,
+            channelCount = 2,
+            routeKind = com.music.vibe.playback.AudioRouting.Kind.WIRED,
+            deviceName = "Wired DAC",
+            advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT),
+            advertisedSampleRates = listOf(44100, 48000),
+            requestedMode = com.music.vibe.data.settings.OutputPcmMode.FLOAT_32,
+            directSupport = DirectAudioProbe.DirectSupport(
+                isDirectSupported = true,
+                isOffloadSupported = false,
+                supportsFloat = true,
+                supportsPcm32 = false,
+                supportsPcm24 = false,
+                supportsPcm16 = true,
+                description = "Direct 16-bit",
+            ),
+        )
+        assertEquals(TransportType.AUDIO_TRACK_DIRECT, direct16.output.transport)
+        assertEquals(PcmEncoding.PCM_16BIT, direct16.output.encoding)
+        assertEquals(FallbackReason.NONE, direct16.output.fallbackReason)
+    }
+
+    @Test
+    fun `AudioOutputPolicy keeps high-res decoder enabled for 24 and 32 bit USB DACs without Float`() {
+        assertTrue(
+            com.music.vibe.playback.AudioOutputPolicy.shouldUseFloatOutput(
+                requestedMode = com.music.vibe.data.settings.OutputPcmMode.FLOAT_32,
+                routeKind = com.music.vibe.playback.AudioRouting.Kind.USB,
+                advertisesPcmFloat = false,
+                advertisesHighResPcm = true,
+            ),
+        )
+        assertFalse(
+            com.music.vibe.playback.AudioOutputPolicy.shouldUseFloatOutput(
+                requestedMode = com.music.vibe.data.settings.OutputPcmMode.FLOAT_32,
+                routeKind = com.music.vibe.playback.AudioRouting.Kind.PHONE,
+                advertisesPcmFloat = true,
+                advertisesHighResPcm = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `AudioOutputStatus does not report false float fallback on 24-bit 32-bit or direct 16-bit tracks`() {
+        AudioOutputStatus.publishAudioTrack(AudioFormat.ENCODING_PCM_24BIT_PACKED, 96000, 8192)
+        assertFalse(AudioOutputStatus.current.value.floatFallback)
+        assertEquals("24-bit PCM", AudioOutputStatus.encodingLabel(AudioOutputStatus.current.value))
+
+        AudioOutputStatus.publishAudioTrack(AudioFormat.ENCODING_PCM_32BIT, 192000, 16384)
+        assertFalse(AudioOutputStatus.current.value.floatFallback)
+        assertEquals("32-bit PCM", AudioOutputStatus.encodingLabel(AudioOutputStatus.current.value))
+    }
+
+    private class RecordingAudioSink(
+        private val supportedEncodings: Set<Int>,
+        private val throwOnConfigureEncodings: Set<Int> = emptySet(),
+    ) : androidx.media3.exoplayer.audio.AudioSink {
+        var configuredFormat: androidx.media3.common.Format? = null
+        val capturedBytes = mutableListOf<Byte>()
+        var isPlaying: Boolean = false
+        private var audioAttributes: androidx.media3.common.AudioAttributes =
+            androidx.media3.common.AudioAttributes.DEFAULT
+        private var playbackParams: androidx.media3.common.PlaybackParameters =
+            androidx.media3.common.PlaybackParameters.DEFAULT
+        private var ended = false
+
+        override fun setListener(listener: androidx.media3.exoplayer.audio.AudioSink.Listener) {}
+        override fun supportsFormat(format: androidx.media3.common.Format): Boolean =
+            getFormatSupport(format) != androidx.media3.exoplayer.audio.AudioSink.SINK_FORMAT_UNSUPPORTED
+        override fun getFormatSupport(format: androidx.media3.common.Format): Int =
+            if (supportedEncodings.contains(format.pcmEncoding)) {
+                androidx.media3.exoplayer.audio.AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+            } else {
+                androidx.media3.exoplayer.audio.AudioSink.SINK_FORMAT_UNSUPPORTED
+            }
+        override fun getCurrentPositionUs(sourceEnded: Boolean): Long = 0L
+        override fun configure(
+            format: androidx.media3.common.Format,
+            specifiedBufferSize: Int,
+            outputChannels: IntArray?,
+        ) {
+            if (throwOnConfigureEncodings.contains(format.pcmEncoding)) {
+                throw androidx.media3.exoplayer.audio.AudioSink.ConfigurationException("Rejected", format)
+            }
+            configuredFormat = format
+        }
+        override fun configure(audioSinkConfig: androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig) {
+            configure(audioSinkConfig.format, audioSinkConfig.preferredBufferSizeOverride, null)
+        }
+        override fun play() { isPlaying = true }
+        override fun handleDiscontinuity() {}
+        override fun handleBuffer(
+            buffer: java.nio.ByteBuffer,
+            presentationTimeUs: Long,
+            encodedAccessUnitCount: Int,
+        ): Boolean {
+            val arr = ByteArray(buffer.remaining())
+            buffer.get(arr)
+            for (b in arr) capturedBytes.add(b)
+            return true
+        }
+        override fun playToEndOfStream() { ended = true }
+        override fun isEnded(): Boolean = ended
+        override fun hasPendingData(): Boolean = false
+        override fun setPlaybackParameters(playbackParameters: androidx.media3.common.PlaybackParameters) {
+            playbackParams = playbackParameters
+        }
+        override fun getPlaybackParameters(): androidx.media3.common.PlaybackParameters = playbackParams
+        override fun setSkipSilenceEnabled(skipSilenceEnabled: Boolean) {}
+        override fun getSkipSilenceEnabled(): Boolean = false
+        override fun setAudioAttributes(audioAttributes: androidx.media3.common.AudioAttributes) {
+            this.audioAttributes = audioAttributes
+        }
+        override fun getAudioAttributes(): androidx.media3.common.AudioAttributes = audioAttributes
+        override fun setAudioSessionId(audioSessionId: Int) {}
+        override fun setAuxEffectInfo(auxEffectInfo: androidx.media3.common.AuxEffectInfo) {}
+        override fun enableTunnelingV21() {}
+        override fun disableTunneling() {}
+        override fun setVolume(volume: Float) {}
+        override fun pause() { isPlaying = false }
+        override fun flush() { capturedBytes.clear() }
+        override fun reset() {
+            isPlaying = false
+            configuredFormat = null
+            capturedBytes.clear()
+            ended = false
+        }
+        override fun getAudioTrackBufferSizeUs(): Long = 0L
     }
 }
 

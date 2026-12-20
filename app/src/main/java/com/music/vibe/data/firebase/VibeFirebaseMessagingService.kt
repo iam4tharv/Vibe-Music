@@ -28,17 +28,21 @@ class VibeFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
 
-        val title = remoteMessage.notification?.title
-            ?: remoteMessage.data["title"]
+        val title = remoteMessage.notification?.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: remoteMessage.data["title"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: getString(R.string.app_name)
-        val body = remoteMessage.notification?.body
-            ?: remoteMessage.data["body"]
-            ?: return
+        val body = remoteMessage.notification?.body?.trim()?.takeIf { it.isNotEmpty() }
+            ?: remoteMessage.data["body"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: remoteMessage.data["message"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
 
-        showAnnouncementNotification(title, body)
+        val url = NotificationUrlHandler.extractFromRemoteMessage(remoteMessage)
+        if (body.isEmpty() && url == null) return
+
+        showAnnouncementNotification(title, body, url)
     }
 
-    private fun showAnnouncementNotification(title: String, body: String) {
+    private fun showAnnouncementNotification(title: String, body: String, url: String? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 VibeMusicApplication.ANNOUNCEMENTS_CHANNEL_ID,
@@ -59,27 +63,34 @@ class VibeFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
 
+        val notificationId = notificationIdCounter.incrementAndGet()
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (!url.isNullOrBlank()) {
+                putExtra(NotificationUrlHandler.EXTRA_NOTIFICATION_URL, url)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             this,
-            0,
+            notificationId,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val notification = NotificationCompat.Builder(this, VibeMusicApplication.ANNOUNCEMENTS_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+        val builder = NotificationCompat.Builder(this, VibeMusicApplication.ANNOUNCEMENTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_logo)
             .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
 
-        NotificationManagerCompat.from(this).notify(notificationIdCounter.incrementAndGet(), notification)
+        if (body.isNotEmpty()) {
+            builder
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        }
+
+        NotificationManagerCompat.from(this).notify(notificationId, builder.build())
     }
 
     companion object {

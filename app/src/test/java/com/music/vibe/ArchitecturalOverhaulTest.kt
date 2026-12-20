@@ -738,4 +738,64 @@ class ArchitecturalOverhaulTest {
             ),
         )
     }
+
+    @Test
+    fun vibeDatabase_onDowngradeAndV3Upgrade_preservesDataAndEnsuresHeatmapsAndColumns() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = VibeDatabase.createInMemoryForTesting(context)
+        val rawDb = db.writableDatabase
+
+        // Seed existing data before simulating a downgrade
+        val entity = SearchHistoryEntity(
+            id = "downgrade_track_1",
+            title = "Survived Downgrade",
+            subtitle = "Resilient Artist",
+            artworkUrl = null,
+            entityType = EntityType.TRACK,
+        )
+        db.searchHistoryDao.replaceAll(listOf(entity))
+
+        // Simulate downgrade from version 4 -> 3 and verify no exception is thrown and data survives
+        db.onDowngrade(rawDb, oldVersion = 4, newVersion = VibeDatabase.DATABASE_VERSION)
+        val survivingHistory = db.searchHistoryDao.getRecent(10)
+        assertEquals(1, survivingHistory.size)
+        assertEquals("Survived Downgrade", survivingHistory.first().title)
+
+        // Simulate upgrade from version 2 -> 3 where heatmaps table was missing
+        rawDb.execSQL("DROP TABLE IF EXISTS heatmaps")
+        db.onUpgrade(rawDb, oldVersion = 2, newVersion = VibeDatabase.DATABASE_VERSION)
+        db.heatmapDao.upsert(
+            videoId = "v3_heatmap_track",
+            segmentMs = 1_000L,
+            intensity = "0.1,0.5,0.9",
+            fetchedAt = 1_750_000_000_000L,
+        )
+        val storedHeatmap = db.heatmapDao.get("v3_heatmap_track")
+        assertNotNull(storedHeatmap)
+        assertEquals("0.1,0.5,0.9", storedHeatmap?.intensity)
+
+        db.close()
+    }
+
+    @Test
+    fun downloadFriendlyErrorMessages_translatesTechnicalExceptionsToUserReadableStrings() {
+        with(Downloads) {
+            assertEquals(
+                "Audio format isn't supported by system storage — try choosing a custom download folder",
+                IllegalArgumentException("Unsupported MIME type audio/webm").friendly(),
+            )
+            assertEquals(
+                "Not enough storage space to save this track",
+                java.io.IOException("write failed: ENOSPC (No space left on device)").friendly(),
+            )
+            assertEquals(
+                "Storage permission expired — please reselect your download folder in Settings",
+                SecurityException("Permission Denial: writing com.android.externalstorage.documents").friendly(),
+            )
+            assertEquals(
+                "Source temporarily rejected the download — please try again shortly",
+                IllegalStateException("HTTP 403").friendly(),
+            )
+        }
+    }
 }

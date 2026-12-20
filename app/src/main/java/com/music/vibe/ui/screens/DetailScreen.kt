@@ -4,10 +4,13 @@ import android.os.Build
 import com.music.vibe.R
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -61,6 +64,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -633,6 +637,24 @@ fun DetailScreen(
 
             val description = page.description
 
+            if (isArtist) {
+                item(key = "artist-monthly-views") {
+                    AnimatedVisibility(
+                        visible = !page.monthlyListenerCount.isNullOrBlank(),
+                        enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                        exit = fadeOut(tween(160)) + shrinkVertically(tween(160)),
+                    ) {
+                        val rawMonthly = page.monthlyListenerCount
+                        if (!rawMonthly.isNullOrBlank()) {
+                            ArtistMonthlyViewsPill(
+                                rawMonthlyCount = rawMonthly,
+                                palette = palette,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (songs.isNotEmpty() && isArtist) {
                 item(key = "actions") {
                     ActionRow(
@@ -724,7 +746,11 @@ fun DetailScreen(
                                 contentPadding = PaddingValues(horizontal = ARTIST_CONTENT_GUTTER),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(top.chunked(SONGS_PER_COLUMN)) { column ->
+                                items(
+                                    items = top.chunked(SONGS_PER_COLUMN),
+                                    key = { chunk -> "artist_top_chunk_${chunk.firstOrNull()?.videoId ?: chunk.hashCode()}" },
+                                    contentType = { "artist_top_song_column" },
+                                ) { column ->
                                     Column(Modifier.width(columnWidth)) {
                                         column.forEach { song ->
                                             CompactSongRow(
@@ -1506,22 +1532,26 @@ private fun PageBackground(
     heroUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     // Not under a canvas: a still blurred over the foot of a moving clip would
-    // freeze the bottom of the video into the wrong picture.
-    val softenFoot = canvas == null && !reduceDynamicBlur &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    // freeze the bottom of the video into the wrong picture. Also skip the
+    // offscreen blur pass in Performance / Battery Saver / low-end modes.
+    val softenFoot = canvas == null && !com.music.vibe.ui.components.shouldUsePerformanceTranslucentSurface()
     val art = heroUrl ?: page.thumbnailUrl.artworkAt(HEADER_ART_PX)
+    val artRequest = com.music.vibe.ui.components.rememberSizedArtworkRequest(
+        url = art,
+        sizePx = HEADER_ART_PX,
+        crossfadeSmallOnly = true,
+    )
 
     Box(modifier.clipToBounds()) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(artHeight)
-                .offset { IntOffset(0, listState.headerTop(artHeight.toPx()).roundToInt()) },
+                .graphicsLayer { translationY = listState.headerTop(artHeight.toPx()) },
         ) {
             AsyncImage(
-                model = art,
+                model = artRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -1547,7 +1577,7 @@ private fun PageBackground(
             // copy, so it is a memory-cache hit and lands on the same frame.
             if (softenFoot) {
                 AsyncImage(
-                    model = art,
+                    model = artRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -1816,7 +1846,76 @@ private fun CircleIconButton(
     }
 }
 
-/** "1.2M subscribers" and "3.4M monthly listeners", off the artist header. */
+private val MONTHLY_COUNT_TOKEN = Regex(
+    """^([\d.,]+(?:\s*[KMBTkmbt]|(?:\s+(?:thousand|million|billion|Mio\.|Mrd\.|mil|mln|mld)))?)""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Pulls the compact numeric count ("52.4M", "1.2B", "984K") out of Innertube's
+ * monthly audience / monthly listeners string so it formats cleanly under
+ * [R.string.monthly_views] regardless of locale wording.
+ */
+internal fun extractMonthlyViewsCount(raw: String): String {
+    val trimmed = raw.trim()
+    val match = MONTHLY_COUNT_TOKEN.find(trimmed)?.groupValues?.getOrNull(1)?.trim()
+    return if (!match.isNullOrBlank()) match else trimmed.substringBefore(' ')
+}
+
+/**
+ * Centered Liquid Glass monthly views badge shown directly beneath the artist
+ * name/logo in the profile hero, tinted to match [ArtworkPalette] and the active
+ * light/dark app theme.
+ */
+@Composable
+private fun ArtistMonthlyViewsPill(
+    rawMonthlyCount: String,
+    palette: ArtworkPalette,
+) {
+    val label = stringResource(R.string.monthly_views, extractMonthlyViewsCount(rawMonthlyCount))
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = HEADER_GUTTER, end = HEADER_GUTTER, top = 2.dp, bottom = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .testTag("artist_monthly_views_pill")
+                .semantics { contentDescription = label }
+                .lightweightLiquidGlass(
+                    shape = CircleShape,
+                    fallbackColor = palette.elevated.copy(alpha = 0.72f),
+                )
+                .border(
+                    width = 0.5.dp,
+                    color = palette.onBackground.copy(alpha = 0.14f),
+                    shape = CircleShape,
+                )
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Visibility,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = palette.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** "1.2M subscribers" and "3.4M monthly views", off the artist header. */
 @Composable
 private fun ArtistStatsRow(
     subscriberCountText: String?,
@@ -1839,14 +1938,14 @@ private fun ArtistStatsRow(
         subscriberCountText?.let {
             StatChip(
                 icon = Icons.Rounded.Person,
-                text = stringResource(R.string.subscribers, it.substringBefore(' ')),
+                text = stringResource(R.string.subscribers, extractMonthlyViewsCount(it)),
                 palette = palette,
             )
         }
         monthlyListenerCount?.let {
             StatChip(
-                icon = Icons.Rounded.GraphicEq,
-                text = stringResource(R.string.monthly_listeners, it.substringBefore(' ')),
+                icon = Icons.Rounded.Visibility,
+                text = stringResource(R.string.monthly_views, extractMonthlyViewsCount(it)),
                 palette = palette,
             )
         }
@@ -1860,14 +1959,19 @@ private fun StatChip(icon: ImageVector, text: String, palette: ArtworkPalette) {
         modifier = Modifier
             .lightweightLiquidGlass(
                 shape = CircleShape,
-                fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                fallbackColor = palette.elevated.copy(alpha = 0.65f),
+            )
+            .border(
+                width = 0.5.dp,
+                color = palette.onBackground.copy(alpha = 0.10f),
+                shape = CircleShape,
             )
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = palette.onBackgroundVariant,
+            tint = palette.accent,
             modifier = Modifier.size(15.dp),
         )
         Spacer(Modifier.width(6.dp))
@@ -1923,7 +2027,6 @@ private fun AboutSection(
             onTextLayout = { result -> if (!expanded) clipped = result.hasVisualOverflow },
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize()
                 .padding(horizontal = horizontalPadding)
                 .let { m -> if (clipped || expanded) m.clickable { expanded = !expanded } else m },
         )
@@ -2004,7 +2107,7 @@ private fun CompactSongRow(
     ) {
         Box(Modifier.size(48.dp)) {
             AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+                model = com.music.vibe.ui.components.rememberSongArtworkRequest(song, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier
                     .size(48.dp)
@@ -2063,7 +2166,7 @@ private fun SuggestedSongRow(
     ) {
         Box(Modifier.size(52.dp)) {
             AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+                model = com.music.vibe.ui.components.rememberSongArtworkRequest(song, ROW_ART_PX),
                 contentDescription = null,
                 modifier = Modifier
                     .size(52.dp)
@@ -2181,7 +2284,7 @@ private fun TopReleaseCard(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AsyncImage(
-            model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
+            model = com.music.vibe.ui.components.rememberSizedArtworkRequest(item.thumbnailUrl, CARD_ART_PX),
             contentDescription = null,
             modifier = Modifier
                 .size(88.dp)
@@ -2260,7 +2363,7 @@ private fun SectionCard(
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress),
     ) {
         AsyncImage(
-            model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
+            model = com.music.vibe.ui.components.rememberSizedArtworkRequest(item.thumbnailUrl, CARD_ART_PX),
             contentDescription = null,
             modifier = Modifier
                 .fillMaxWidth()
@@ -2312,7 +2415,11 @@ private fun ArtistShelfGridPage(
                 .fillMaxSize()
                 .padding(horizontal = PAGE_GUTTER),
         ) {
-            items(shelf.items, key = { it.browseId ?: it.title }) { item ->
+            items(
+                items = shelf.items,
+                key = { it.browseId ?: it.title },
+                contentType = { "artist_shelf_grid_card" },
+            ) { item ->
                 SectionCard(
                     item = item,
                     palette = palette,
@@ -2361,6 +2468,7 @@ private fun BrowseType.localizedLabel(): String? = when (this) {
         BrowseType.ALBUM -> stringResource(R.string.album)
         BrowseType.PLAYLIST -> stringResource(R.string.playlist)
         BrowseType.ARTIST -> stringResource(R.string.artist)
+        BrowseType.PODCAST -> stringResource(R.string.podcasts)
         BrowseType.OTHER -> null
     }
 

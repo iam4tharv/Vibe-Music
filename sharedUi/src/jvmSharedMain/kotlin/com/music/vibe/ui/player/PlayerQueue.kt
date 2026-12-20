@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import coil3.compose.AsyncImage
+import com.music.vibe.data.model.ROW_ART_PX
 import com.music.vibe.ui.components.thumbnailBorder
 import com.music.vibe.ui.icons.VibeMusicIcons
 import com.music.vibe.data.model.QueueTier
@@ -197,9 +198,13 @@ private fun splitQueue(queue: List<Song>, currentIndex: Int): QueueTracks {
     return QueueTracks(track(currentIndex, "np"), user, context, autoplay)
 }
 
-/** Placement-only item motion; see [QUEUE_ROW_MOTION]. */
-private fun LazyItemScope.queueMotion(): Modifier =
-    Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = QUEUE_ROW_MOTION)
+/** Placement-only item motion; disabled on large queues unless actively dragging. */
+private fun LazyItemScope.queueMotion(enabled: Boolean = true): Modifier =
+    if (enabled) {
+        Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = QUEUE_ROW_MOTION)
+    } else {
+        Modifier
+    }
 
 /** The live queue, in the player itself. */
 @Composable
@@ -373,7 +378,12 @@ private fun LazyListScope.queueSection(
     onJumpTo: (Int) -> Unit,
     onRemove: (Int) -> Unit,
 ) {
-    items(rows, key = { it.key }) { track ->
+    val animatePlacement = drag.held != null || rows.size <= 32
+    items(
+        items = rows,
+        key = { it.key },
+        contentType = { "queue_track_row" },
+    ) { track ->
         val held = drag.held?.key == track.key
         if (held) {
             // Scrolled far enough to be disposed, the row takes its gesture
@@ -390,7 +400,7 @@ private fun LazyListScope.queueSection(
             onDragStart = { drag.start(track.key, section) },
             onDrag = drag::drag,
             onDragEnd = { drag.end(track.key) },
-            modifier = if (held) Modifier.alpha(0f) else queueMotion(),
+            modifier = if (held) Modifier.alpha(0f) else queueMotion(animatePlacement),
         )
     }
 }
@@ -405,7 +415,7 @@ private fun QueueHeading(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = Color.White.copy(alpha = 0.75f),
+            color = Color.White.copy(alpha = 0.86f),
             modifier = Modifier.weight(1f),
         )
         trailing()
@@ -451,7 +461,7 @@ private fun AutoplayHeading(hasTracks: Boolean, modifier: Modifier = Modifier) {
                     if (hasTracks) Res.string.autoplay_queue_description else Res.string.autoplay_empty_description,
                 ),
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.55f),
+                color = Color.White.copy(alpha = 0.76f),
             )
         }
     }
@@ -718,7 +728,7 @@ private fun InlineQueueRow(
             Icon(
                 Icons.Rounded.DragHandle,
                 contentDescription = stringResource(Res.string.drag_to_reorder),
-                tint = Color.White.copy(alpha = 0.4f),
+                tint = Color.White.copy(alpha = 0.62f),
                 modifier = Modifier
                     .size(20.dp)
                     // The glyph sits well inset in its own box; this pulls it
@@ -739,7 +749,7 @@ private fun InlineQueueRow(
             Spacer(Modifier.width(4.dp))
         }
         AsyncImage(
-            model = rememberRemoteArtworkUrl(song),
+            model = com.music.vibe.ui.components.rememberSongArtworkRequest(song, ROW_ART_PX),
             contentDescription = null,
             modifier = Modifier
                 .size(44.dp)
@@ -757,7 +767,7 @@ private fun InlineQueueRow(
             Text(
                 text = song.artist,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.55f),
+                color = Color.White.copy(alpha = 0.78f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -782,7 +792,7 @@ private fun InlineQueueRow(
                 Icon(
                     Icons.Rounded.Close,
                     contentDescription = stringResource(Res.string.remove_from_queue),
-                    tint = Color.White.copy(alpha = 0.55f),
+                    tint = Color.White.copy(alpha = 0.76f),
                     modifier = Modifier.size(18.dp),
                 )
             }

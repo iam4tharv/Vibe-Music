@@ -12,6 +12,8 @@ import com.music.vibe.data.db.VibeDatabase
 import com.music.vibe.data.innertube.AndroidStreamHooks
 import com.music.vibe.data.listentogether.ListenTogether
 import com.music.vibe.data.settings.AppSettings
+import com.music.vibe.data.settings.MediaProgress
+import com.music.vibe.data.settings.PodcastLibrary
 import com.music.vibe.data.settings.SearchHistory
 import com.music.vibe.data.sources.SourceRegistry
 import com.music.vibe.data.stats.ArtistFacts
@@ -27,7 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlin.concurrent.thread
+import kotlinx.coroutines.launch
 
 /**
  * Injectable coroutine dispatchers so repositories, ViewModels, and services
@@ -56,7 +58,7 @@ class AppContainer(
 
     val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
-    val database: VibeDatabase = databaseOverride ?: VibeDatabase.getInstance(appContext)
+    val database: VibeDatabase by lazy { databaseOverride ?: VibeDatabase.getInstance(appContext) }
 
     val authStore: AuthStore by lazy { AuthStore(appContext) }
 
@@ -65,30 +67,40 @@ class AppContainer(
     val localMediaRepository: LocalMediaRepository = LocalMediaRepository
 
     /**
-     * Initializes all application stores in deterministic dependency order,
-     * ensuring [VibeDatabase] and its automatic legacy migration complete
-     * before any store reads state.
+     * Initializes application stores without stalling the main thread on
+     * SQLite migrations, disk scans, or Keystore round trips.
      */
     @OptIn(UnstableApi::class)
     fun initializeCoreStores() {
-        val backgroundInit = thread(name = "startup-init") {
-            SourceRegistry.init(appContext)
-            AndroidStreamHooks.initInnerTubeX(appContext)
-            CanvasCache.init(appContext)
-        }
         AppSettings.init(appContext, authStore)
         LosslessOutput.init(appContext)
         ListenTogether.init(appContext)
-        SearchHistory.init(appContext)
-        LastPlayed.init(appContext)
-        PartyPersonalQueueStash.init(appContext)
-        OriginalVersion.init(appContext)
-        Downloads.init(appContext)
-        ListeningStats.init(appContext)
-        ArtistFacts.init(appContext)
         AudioCache.init(appContext)
-        SpotifyToken.init(appContext)
-        backgroundInit.join()
+        SourceRegistry.expectInit()
+        // Move SQLite open/migration and disk-backed store loads off the main
+        // thread so Application.onCreate() never stalls first-frame rendering.
+        applicationScope.launch(dispatchers.io) {
+            PodcastLibrary.init(appContext)
+            MediaProgress.init(appContext)
+            // Warm the SQLite database & run any legacy migration once on IO
+            // before DAO-backed stores read from it.
+            database
+            SearchHistory.init(appContext)
+            LastPlayed.init(appContext)
+            PartyPersonalQueueStash.init(appContext)
+            OriginalVersion.init(appContext)
+            Downloads.init(appContext)
+            ListeningStats.init(appContext)
+        }
+        applicationScope.launch(dispatchers.io) {
+            AndroidStreamHooks.initInnerTubeX(appContext)
+        }
+        applicationScope.launch(dispatchers.io) {
+            SourceRegistry.init(appContext)
+            CanvasCache.init(appContext)
+            ArtistFacts.init(appContext)
+            SpotifyToken.init(appContext)
+        }
     }
 
     fun close() {
@@ -98,6 +110,13 @@ class AppContainer(
     companion object {
         @Volatile
         private var current: AppContainer? = null
+
+        private val fallbackScope: CoroutineScope by lazy {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        }
+
+        val appScope: CoroutineScope
+            get() = current?.applicationScope ?: fallbackScope
 
         fun get(context: Context): AppContainer {
             return current ?: synchronized(this) {

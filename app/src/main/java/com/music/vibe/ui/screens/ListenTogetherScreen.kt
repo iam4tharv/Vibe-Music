@@ -88,6 +88,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.music.vibe.data.model.ROW_ART_PX
+import com.music.vibe.ui.components.rememberSizedArtworkRequest
 import com.music.vibe.R
 import com.music.vibe.data.listentogether.JamInviteLink
 import com.music.vibe.data.listentogether.ListenTogether
@@ -1012,7 +1014,7 @@ private fun connectionLine(state: ListenTogether.State): String = when {
 private fun PartyAvatar(url: String?, size: Dp = ICON_SIZE) {
     if (url != null) {
         AsyncImage(
-            model = url,
+            model = rememberSizedArtworkRequest(url, ROW_ART_PX),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape),
@@ -1045,7 +1047,7 @@ private fun MemberRow(member: PartyMember, isYou: Boolean, canKick: Boolean = fa
         ) {
             if (member.avatarUrl != null) {
                 AsyncImage(
-                    model = member.avatarUrl,
+                    model = rememberSizedArtworkRequest(member.avatarUrl, ROW_ART_PX),
                     contentDescription = null,
                     modifier = Modifier.size(32.dp).clip(CircleShape),
                 )

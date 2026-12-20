@@ -3,6 +3,10 @@
     <string name="announcements_channel_name" translatable="false">Updates &amp; Announcements</string>
     <string name="announcements_channel_description" translatable="false">News, releases, and community updates</string>
     <string name="playback_channel_name">Now playing</string>
+    <string name="notification_tap_play_to_start">Tap play to start listening</string>
+    <string name="notification_ready_to_play">Ready to play</string>
+    <string name="notification_action_previous">Previous</string>
+    <string name="notification_action_next">Next</string>
     <string name="download_channel_name">Downloads</string>
     <string name="download_channel_description">Songs being saved to your Music folder</string>
     <string name="download_notification_title">Downloading</string>
@@ -42,6 +46,7 @@
     <string name="release_view_github_releases">View full changelog on GitHub</string>
     <string name="release_action_get_started">Get Started</string>
     <string name="release_action_continue">Continue to Music</string>
+    <string name="release_banner_content_description">Vibe Music release showcase banner</string>
     <string-array name="release_highlights">
         <item>Background Spotify Imports: Match 200+ track playlists and albums in the background with progress notifications and partial save.</item>
         <item>Smart Playlists: Auto-updating dynamic mixes for Most Played (30 Days), Recently Added, and Forgotten Favorites.</item>
@@ -341,6 +346,11 @@
     <string name="eq_preset_classical">Classical</string>
     <string name="eq_preset_small_speakers">Small speakers</string>
     <string name="eq_preset_late_night">Late night</string>
+    <string name="eq_preset_pop">Pop</string>
+    <string name="eq_preset_rnb">R&amp;B</string>
+    <string name="eq_preset_dance">Dance</string>
+    <string name="eq_preset_metal">Metal</string>
+    <string name="eq_preset_podcast">Podcast</string>
     <string name="eq_preset_custom">Custom</string>
     <string name="show_nerd_stats">Show stats for nerds</string>
     <string name="show_nerd_stats_subtitle">Codec, bitrate and sample rate on the player</string>
@@ -350,8 +360,16 @@
     <string name="reduce_dynamic_blur">Reduce dynamic blur</string>
     <string name="reduce_dynamic_blur_subtitle">Swaps frosted glass for solid fills across the app</string>
     <string name="liquid_glass">Liquid Glass</string>
-    <string name="liquid_glass_subtitle">Real refracting glass on the floating nav bar. Android 12+ only; uses more GPU.</string>
+    <string name="liquid_glass_subtitle">Refracting glass with dispersion and tilt highlights on floating controls. Android 12+ only.</string>
     <string name="liquid_glass_unavailable">Requires Android 12 or newer</string>
+    <string name="liquid_glass_blur">Frost blur</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_blur_clear">Clear</string>
+    <string name="liquid_glass_refraction">Refraction depth</string>
+    <string name="liquid_glass_dispersion">Chromatic dispersion</string>
+    <string name="liquid_glass_tilt_highlight">Tilt-reactive highlights</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">Shifts glass rim light as you tilt your phone</string>
+    <string name="liquid_glass_reset">Reset Liquid Glass defaults</string>
     <string name="full_screen_cover_art">Full-screen cover art</string>
     <string name="legacy_mesh_gradient">Legacy mesh gradient</string>
     <string name="legacy_mesh_gradient_subtitle">Brings back the drifting colour blobs behind the player from v1.5</string>
@@ -611,6 +629,7 @@
     <string name="min_song_duration_subtitle">Shorter songs will not scrobble</string>
     <string name="addon_url_description">Paste the addon’s URL — either its root or its manifest.json. Vibe Music reads what it can search and stream, then asks it for tracks over plain HTTP.</string>
     <string name="monthly_listeners">%1$s monthly listeners</string>
+    <string name="monthly_views">%1$s monthly views</string>
     <string name="name">Name</string>
     <string name="no_playlists_yet">No playlists yet. Use the row above to create one.</string>
     <string name="no_tracks_here">No tracks here</string>
@@ -1254,5 +1273,125 @@
     <string name="backup_restored_done" translatable="false">Done</string>
     <string name="whats_new_badge" translatable="false">What’s New</string>
     <string name="release_changelog_header" translatable="false">Highlights in %1$s</string>
+    <string name="play_from_best_part">Play from the best part</string>
+    <string name="your_best_part">Your best part</string>
+    <string name="best_part_not_found">Couldn’t find a best part for %1$s</string>
+    <string name="settings_best_part">Best part</string>
+    <string name="settings_best_part_subtitle">Show a quick-jump chip and scrubber marker for the highlight of a song</string>
+    <string name="troubleshooting_section_title" translatable="false">Troubleshooting</string>
+    <string name="share_logs_title" translatable="false">Share logs</string>
+    <string name="share_logs_subtitle" translatable="false">Export app logs to help diagnose issues</string>
+    <string name="share_logs_subject" translatable="false">Vibe Music logs</string>
+    <string name="share_logs_chooser_title" translatable="false">Share logs</string>
+    <string name="share_logs_partial_warning" translatable="false">Some logs could not be collected; sharing available diagnostics</string>
+    <string name="share_logs_error" translatable="false">Could not export logs</string>
+    <string name="share_logs_no_app" translatable="false">No app available to share logs</string>
+    <string name="changelog_loading" translatable="false">Fetching changelog from GitHub…</string>
+    <string name="changelog_unavailable" translatable="false">Couldn’t load GitHub release notes for %1$s.</string>
+    <string name="changelog_fallback_header" translatable="false">Release highlights</string>
+    <string name="changelog_github_source" translatable="false">Fetched from GitHub Releases</string>
+
+    <!-- Categorized Settings: Clusters, Categories & Sub-types -->
+    <string name="settings_cluster_listening" translatable="false">Listening</string>
+    <string name="settings_cluster_experience_library" translatable="false">Experience &amp; Library</string>
+    <string name="settings_cluster_controls_system" translatable="false">Controls &amp; System</string>
+
+    <string name="settings_cat_account_social" translatable="false">Account &amp; Social</string>
+    <string name="settings_cat_account_social_subtitle" translatable="false">Accounts, scrobbling &amp; Listen Together</string>
+    <string name="settings_cat_audio_sources" translatable="false">Audio &amp; Sources</string>
+    <string name="settings_cat_audio_sources_subtitle" translatable="false">Sources, streaming quality &amp; Dolby Atmos</string>
+    <string name="settings_cat_playback_sound" translatable="false">Playback &amp; Sound</string>
+    <string name="settings_cat_playback_sound_subtitle" translatable="false">Output engine, transitions &amp; equalizer</string>
+    <string name="settings_cat_appearance_lyrics" translatable="false">Appearance &amp; Lyrics</string>
+    <string name="settings_cat_appearance_lyrics_subtitle" translatable="false">Theme, Liquid Glass, artwork &amp; lyrics</string>
+    <string name="settings_cat_downloads" translatable="false">Downloads</string>
+    <string name="settings_cat_downloads_subtitle" translatable="false">Offline quality, Wi-Fi rules &amp; export folder</string>
+    <string name="settings_cat_local_storage" translatable="false">Local Music &amp; Storage</string>
+    <string name="settings_cat_local_storage_subtitle" translatable="false">Device folders, song cache &amp; cleanup</string>
+    <string name="settings_cat_data_replay" translatable="false">Data &amp; Replay</string>
+    <string name="settings_cat_data_replay_subtitle" translatable="false">Listening stats, backup &amp; restore</string>
+    <string name="settings_cat_player_queue" translatable="false">Player &amp; Queue</string>
+    <string name="settings_cat_player_queue_subtitle" translatable="false">Swipe gestures, radio &amp; player controls</string>
+    <string name="settings_cat_system_performance" translatable="false">System &amp; Performance</string>
+    <string name="settings_cat_system_performance_subtitle" translatable="false">Refresh rate, language, advanced &amp; logs</string>
+    <string name="settings_cat_about_updates" translatable="false">About &amp; Updates</string>
+    <string name="settings_cat_about_updates_subtitle" translatable="false">Version, updates, developer &amp; links</string>
+
+    <string name="settings_sub_accounts_integrations" translatable="false">Accounts &amp; Integrations</string>
+    <string name="settings_sub_social_listening" translatable="false">Social Listening</string>
+    <string name="settings_sub_music_sources" translatable="false">Music Sources</string>
+    <string name="settings_sub_streaming_quality" translatable="false">Streaming Quality</string>
+    <string name="settings_sub_immersive_audio" translatable="false">Immersive Audio</string>
+    <string name="settings_sub_audio_output_fidelity" translatable="false">Audio Output &amp; Fidelity</string>
+    <string name="settings_sub_transitions_mixing" translatable="false">Transitions &amp; Mixing</string>
+    <string name="settings_sub_sound_shaping" translatable="false">Sound Shaping</string>
+    <string name="settings_sub_theme_motion" translatable="false">Theme &amp; Motion</string>
+    <string name="settings_sub_liquid_glass" translatable="false">Liquid Glass</string>
+    <string name="settings_sub_now_playing_cover_art" translatable="false">Now Playing &amp; Cover Art</string>
+    <string name="settings_sub_lyrics" translatable="false">Lyrics</string>
+    <string name="settings_sub_download_quality_network" translatable="false">Quality &amp; Network</string>
+    <string name="settings_sub_download_storage_export" translatable="false">Storage &amp; Export</string>
+    <string name="settings_sub_local_audio_library" translatable="false">Local Audio Library</string>
+    <string name="settings_sub_cache_storage" translatable="false">Cache &amp; Storage</string>
+    <string name="settings_sub_listening_insights" translatable="false">Listening Insights</string>
+    <string name="settings_sub_backup_restore" translatable="false">Backup &amp; Restore</string>
+    <string name="settings_sub_queue_discovery" translatable="false">Queue &amp; Discovery</string>
+    <string name="settings_sub_player_controls" translatable="false">Player Controls</string>
+    <string name="settings_sub_display_performance" translatable="false">Display &amp; Performance</string>
+    <string name="settings_sub_localization" translatable="false">Localization</string>
+    <string name="settings_sub_advanced_diagnostics" translatable="false">Advanced &amp; Diagnostics</string>
+    <string name="settings_sub_app_updates" translatable="false">App &amp; Updates</string>
+    <string name="settings_sub_community_info" translatable="false">Community &amp; Info</string>
+    <string name="settings_category_podcasts">Podcasts</string>
+    <string name="podcasts">Podcasts</string>
+    <string name="podcasts_enabled_subtitle">Turn off the tab, the shelves and the search filter. Downloads already on the device stay.</string>
+    <string name="search_podcasts">Search podcasts</string>
+    <string name="podcasts_empty">No podcasts yet. Follow a show on YouTube Music and it shows up here.</string>
+    <string name="your_shows">Your shows</string>
+    <string name="podcast_episodes_loading">Loading episodes…</string>
+    <string name="podcast_episodes_empty">No episodes in this feed.</string>
+    <string name="download_all_episodes">Download every episode</string>
+    <string name="download_whole_book">Download the whole book</string>
+    <string name="download_episodes_confirm">Download %1$d episodes?</string>
+    <string name="download_book_confirm">Download %1$d chapters?</string>
+    <string name="download_episodes_started">Downloading %1$d episodes</string>
+    <string name="download_book_started">Downloading %1$d chapters</string>
+    <string name="download_episode">Download episode</string>
+    <string name="smart_download">Smart download</string>
+    <string name="smart_download_cover">This one and the next few</string>
+    <string name="like_episode">Like episode</string>
+    <string name="unlike_episode">Unlike episode</string>
+    <string name="add_to_episodes_for_later">Add to “Episodes for later”</string>
+    <string name="remove_from_episodes_for_later">Remove from “Episodes for later”</string>
+    <string name="remove_from_continue_listening">Remove from “Continue listening”</string>
+    <string name="episode_options">Episode options</string>
+    <string name="smart_download_started">Downloading %1$d episodes</string>
+    <string name="continue_listening">Continue listening</string>
+    <string name="liked_podcasts">Liked podcasts</string>
+    <string name="episodes_for_later">Episodes for later</string>
+    <string name="search_continue_listening">Search episodes or shows</string>
+    <string name="continue_listening_empty">Nothing played yet.</string>
+    <string name="continue_listening_removed">Removed from Continue listening</string>
+    <string name="media_listened">Listened</string>
+    <string name="media_resume">Resume %1$s</string>
+    <string name="newest_first">Newest first</string>
+    <string name="oldest_first">Oldest first</string>
+    <string name="audiobooks">Audiobooks</string>
+    <string name="audiobooks_subtitle">Public-domain books, read aloud</string>
+    <string name="audiobooks_search_hint">Search books</string>
+    <string name="audiobooks_empty">No books found.</string>
+    <string name="audiobooks_loading">Loading books…</string>
+    <string name="audiobook_chapters">Chapters</string>
+    <string name="audiobook_no_chapters">No chapters found for this book.</string>
+    <string name="audiobook_chapter_count">%1$d chapters</string>
+    <string name="audiobook_read_by">Read by %1$s</string>
+    <string name="podcast_video_enabled">Podcast video</string>
+    <string name="podcast_video_enabled_subtitle">Play video for episodes that have it. Turn off to save data or stick to audio.</string>
+    <string name="podcast_video_on">On</string>
+    <string name="podcast_video_off">Off</string>
+    <string name="podcast_switch_to_audio">Switch to audio only</string>
+    <string name="podcast_watch_video">Watch video</string>
+    <string name="podcast_keep_your_place">Keep your place</string>
+    <string name="podcast_video_badge_short">Video</string>
 </resources>
 

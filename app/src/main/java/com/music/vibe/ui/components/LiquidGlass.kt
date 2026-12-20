@@ -9,6 +9,8 @@
  */
 package com.music.vibe.ui.components
 
+import android.app.ActivityManager
+import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +27,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.vibe.data.settings.AppSettings
 import com.music.vibe.ui.components.backdrop.Backdrop
@@ -39,13 +43,31 @@ import com.music.vibe.ui.components.backdrop.highlight.Highlight
 import com.music.vibe.ui.components.backdrop.highlight.HighlightElement
 import com.music.vibe.ui.components.backdrop.internal.ShapeProvider
 import com.music.vibe.ui.components.backdrop.shadow.Shadow
-import androidx.compose.ui.unit.dp
+
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /** Whether the liquid glass nav bar is turned on — see [AppSettings.liquidGlass]. */
 val LocalLiquidGlassEnabled = staticCompositionLocalOf { false }
 
 /** The backdrop content (app UI) that a liquid glass surface samples from. */
 val LocalAppBackdrop = staticCompositionLocalOf<Backdrop> { error("No AppBackdrop provided") }
+
+/**
+ * Root-provided policy indicating whether live backdrop capture/blur should
+ * automatically fall back to a lightweight translucent surface (due to user
+ * Performance Mode, Reduce Dynamic Blur, low-end hardware, Android < 12, or
+ * active system Battery Saver).
+ *
+ * Provided once at the app root so individual glass surfaces do not subscribe
+ * to multiple StateFlows on every call site.
+ */
+val LocalPerformanceTranslucentSurface = compositionLocalOf<Boolean?> { null }
 
 /**
  * Where a [liquidGlass] surface composed under it also records the glass it
@@ -62,48 +84,98 @@ internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
  */
 fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
 
+/** Cached low-RAM / low-core device check so composition never queries system services repeatedly. */
+@Volatile
+private var cachedIsLowRam: Boolean? = null
+
+fun isLowRamDevice(context: Context): Boolean {
+    cachedIsLowRam?.let { return it }
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val memInfo = ActivityManager.MemoryInfo()
+    am?.getMemoryInfo(memInfo)
+    val totalRamMb = memInfo.totalMem / (1024L * 1024L)
+    val lowRam = am?.isLowRamDevice == true ||
+        (totalRamMb in 1L..3200L) ||
+        Runtime.getRuntime().availableProcessors() <= 4
+    cachedIsLowRam = lowRam
+    return lowRam
+}
+
+/** Observes system Battery Saver state without polling. */
+@Composable
+fun rememberPowerSaveMode(): Boolean {
+    val context = LocalContext.current
+    val powerManager = remember(context) {
+        context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
+    var powerSave by remember(powerManager) {
+        mutableStateOf(powerManager?.isPowerSaveMode == true)
+    }
+    DisposableEffect(context, powerManager) {
+        if (powerManager == null) return@DisposableEffect onDispose {}
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                powerSave = powerManager.isPowerSaveMode
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        runCatching { context.registerReceiver(receiver, filter) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+    return powerSave
+}
+
+/**
+ * True when live backdrop capture/blur should be swapped for a fast translucent surface:
+ * - Performance Mode ([AppSettings.highPerformanceMode]) is active
+ * - Reduce Dynamic Blur ([AppSettings.reduceDynamicBlur]) is active
+ * - System Battery Saver mode is active
+ * - Device is below Android 12 (API 31) where RenderEffect is slow/unavailable
+ * - Device is a low-RAM / entry-level hardware device
+ */
+@Composable
+fun shouldUsePerformanceTranslucentSurface(): Boolean {
+    LocalPerformanceTranslucentSurface.current?.let { return it }
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val highPerformanceMode by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    return reduceDynamicBlur ||
+        highPerformanceMode ||
+        !isGlassSupported() ||
+        isLowRamDevice(context)
+}
+
 /** Apple-matched defaults (Echo's GlassEffectConfig()), fixed rather than user sliders. */
 private const val VIBRANCY = 1f
-private const val BLUR_RADIUS_DP = 8f
-private const val LENS_HEIGHT = 0.5f
-private const val LENS_AMOUNT = 0.5f
 private const val LENS_MAX_DP = 48f
-private const val SURFACE_OPACITY = 0.4f
+private const val MIN_SURFACE_OPACITY = 0.22f
+private const val MAX_SURFACE_OPACITY = 0.42f
 
-private val DefaultGlassHighlight: () -> Highlight? = { Highlight.Default }
 private val DefaultGlassShadow: () -> Shadow? = { Shadow.Default }
 
 /**
  * Resolution fraction the glass surface records and processes its backdrop at.
  *
- * A third, which is what Echo's `glassResolutionScale` comes to at this blur
- * radius. It was briefly raised to a half while the sharp-text bug was being
- * chased — wrongly, as it turned out: the cause was a transparent backdrop, not
- * the resample (see MainActivity's `paintBackdrop`). A third is nine times fewer
- * pixels than full resolution through the colour matrix, the blur and the lens
- * shader, on as many as six surfaces at once in the middle of a fold, and the
- * blur is what hides the upscale.
+ * Downscaled to 0.25f (quarter-scale per axis, 16x fewer pixels) and upscaled on draw,
+ * with a lower effective blur radius so mid-range GPUs stay locked at 90/120fps.
  */
-private const val GLASS_RESOLUTION_SCALE = 0.33f
+private const val GLASS_RESOLUTION_SCALE = 0.25f
+
+/**
+ * Maximum effective blur radius in dp before downscaling, keeping the Gaussian kernel
+ * compact while remaining visually indistinguishable after upscaling.
+ */
+private const val MAX_EFFECTIVE_BLUR_DP = 14f
 
 /**
  * The hairline along a bar's edge, and what stands in for the glass rim
  * wherever the glass itself is not drawn.
- *
- * A surface filled with the theme's own `surface` colour has no edge of its own
- * against a dark page — it is the same near-black the page is. The glass gets
- * its edge from [Highlight], and this is that edge for everything that does not.
  */
 internal val GLASS_EDGE_WIDTH = 0.5.dp
 internal val GLASS_EDGE_COLOR = Color.White.copy(alpha = 0.10f)
 
 /**
  * Icon and label colour for content sitting on a glass surface.
- *
- * Glass shows whatever is behind it rather than the theme's surface colour, so
- * the usual onSurface greys have nothing dependable to sit against. Pure black
- * or white off the theme's luminance is the only tint that holds against
- * arbitrary artwork, and it is what Echo's own glass nav bar uses.
  */
 @Composable
 fun glassContentColor(): Color =
@@ -111,9 +183,7 @@ fun glassContentColor(): Color =
 
 /**
  * Selected-tab indicator colour for a glass surface: the inverse of
- * [glassContentColor] rather than the same tint at lower alpha — white in
- * light theme, black in dark theme, so the pill reads as a shaded scrim
- * rather than as more of the same tint already on the glyph and label.
+ * [glassContentColor] so the pill reads as a shaded scrim.
  */
 @Composable
 fun glassIndicatorColor(): Color =
@@ -122,34 +192,43 @@ fun glassIndicatorColor(): Color =
 /**
  * A lightweight visual match for liquid glass over a stable background.
  *
- * This keeps the same translucent tint, directional highlight and hairline as
- * [liquidGlass], but intentionally performs no backdrop capture, blur, lens
- * refraction or shadow rendering. When Liquid Glass is disabled or unsupported,
- * [fallbackColor] preserves the control's existing filled appearance.
+ * Keeps the translucent tint, tilt-reactive Fresnel rim highlight, and hairline as
+ * [liquidGlass], without backdrop capture or blur passes.
  */
 @Composable
 fun Modifier.lightweightLiquidGlass(
     shape: CornerBasedShape,
-    fallbackColor: Color,
+    fallbackColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
 ): Modifier {
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
-    val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFFAFAFA)
-    } else {
-        Color(0xFF121212)
-    }
+    val tiltEnabled by AppSettings.liquidGlassTiltHighlight.collectAsStateWithLifecycle()
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val tiltState = if (useGlass && tiltEnabled && !reduceAnimation) LocalGlassTiltState.current else null
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val glassTint = if (isLight) Color(0xFFFAFAFA) else Color(0xFF171620)
+    val rimColor = if (isLight) Color.White.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.34f)
     val shapeProvider = remember(shape) { ShapeProvider { shape } }
+    val highlightProvider = remember(rimColor, tiltState) {
+        {
+            Highlight(
+                radius = 1.25.dp,
+                color = rimColor,
+                angleDegrees = tiltState?.angleDegrees ?: 45f,
+                fresnelStrength = 0.52f + (tiltState?.fresnelBoost ?: 0f),
+            )
+        }
+    }
 
     return clip(shape)
         .background(
-            color = if (useGlass) glassTint.copy(alpha = SURFACE_OPACITY) else fallbackColor,
+            color = if (useGlass) glassTint.copy(alpha = 0.78f) else fallbackColor,
             shape = shape,
         )
         .then(
             if (useGlass) {
                 HighlightElement(
                     shapeProvider = shapeProvider,
-                    highlight = DefaultGlassHighlight,
+                    highlight = highlightProvider,
                 )
             } else {
                 Modifier
@@ -159,56 +238,81 @@ fun Modifier.lightweightLiquidGlass(
 }
 
 /**
- * Renders this composable as a liquid glass surface sampling [LocalAppBackdrop]:
- * vibrancy, blur and lens refraction, then a theme-adaptive surface tint (light
- * glass on light theme, dark on dark). Returns the receiver unchanged on devices
- * without RenderEffect support — callers should still gate on [isGlassSupported]
- * to fall back to the regular Haze treatment there.
+ * Renders this composable as an optical liquid glass surface sampling [LocalAppBackdrop]:
+ * vibrancy boost, frost blur, rounded-rect SDF refraction with 7-band chromatic
+ * dispersion, adaptive surface tint, and tilt-reactive Fresnel specular rim lighting.
  *
- * Under "reduce dynamic blur" the surface is filled solid instead, which is what
- * that setting promises everywhere else in the app. It is checked here rather
- * than at each call site so there is one answer to it: [MainActivity] also stops
- * recording the backdrop layer when it is on, and a surface that still tried to
- * sample would be sampling a layer nothing is drawing into.
- *
- * [shape] is restricted to [CornerBasedShape] because the backdrop's lens effect
- * throws for any other shape type.
+ * Automatically swaps to [lightweightLiquidGlass] (solid translucent surface with rim highlight)
+ * when Performance Mode or Reduce Dynamic Blur is enabled, on low-RAM devices, or below Android 12.
  */
 @Composable
 fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
-    if (!isGlassSupported()) return this
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    if (reduceDynamicBlur) {
-        return background(MaterialTheme.colorScheme.surface, shape)
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+    if (shouldUsePerformanceTranslucentSurface()) {
+        return lightweightLiquidGlass(
+            shape = shape,
+            fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        )
     }
+    val blurDp by AppSettings.liquidGlassBlurDp.collectAsStateWithLifecycle()
+    val refraction by AppSettings.liquidGlassRefraction.collectAsStateWithLifecycle()
+    val dispersion by AppSettings.liquidGlassDispersion.collectAsStateWithLifecycle()
+    val tiltEnabled by AppSettings.liquidGlassTiltHighlight.collectAsStateWithLifecycle()
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val tiltState = if (tiltEnabled && !reduceAnimation) LocalGlassTiltState.current else null
+
     val backdrop = LocalAppBackdrop.current
     val exportedBackdrop = LocalGlassExport.current
     val density = LocalDensity.current
-    val blurPx = with(density) { BLUR_RADIUS_DP.dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val surfaceTintColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFFAFAFA)
-    } else {
-        Color(0xFF121212)
-    }
+    val effectiveBlurDp = (blurDp * 0.65f).coerceAtMost(MAX_EFFECTIVE_BLUR_DP)
+    val blurPx = with(density) { effectiveBlurDp.dp.toPx() } * GLASS_RESOLUTION_SCALE
+    val lensHeightPx = with(density) { (10f + 22f * refraction).dp.toPx() } * GLASS_RESOLUTION_SCALE
+    val lensAmountPx = with(density) { (refraction * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
+    val dispersionStrength = (dispersion * 1.45f).coerceIn(0f, 1.8f)
+
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val surfaceTintColor = if (isLight) Color(0xFFFAFAFA) else Color(0xFF121212)
+    val rimColor = if (isLight) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.36f)
+    // Scale tint opacity gently with blur so crystal-clear low-blur presets stay refractive.
+    val blurFraction = (blurDp / AppSettings.MAX_LIQUID_GLASS_BLUR_DP).coerceIn(0f, 1f)
+    val surfaceOpacity = MIN_SURFACE_OPACITY + (MAX_SURFACE_OPACITY - MIN_SURFACE_OPACITY) * blurFraction
+
     val shapeLambda = remember<() -> Shape>(shape) { { shape } }
-    val effectsLambda = remember<BackdropEffectScope.() -> Unit>(blurPx, lensHeightPx, lensAmountPx) {
+    val effectsLambda = remember<BackdropEffectScope.() -> Unit>(
+        blurPx,
+        lensHeightPx,
+        lensAmountPx,
+        dispersionStrength,
+    ) {
         {
-            colorControls(saturation = 1f + 0.5f * VIBRANCY)
-            blur(blurPx)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            colorControls(
+                saturation = 1f + 0.5f * VIBRANCY,
+                contrast = 1.04f,
+            )
+            if (blurPx > 0.25f) {
+                blur(blurPx)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lensAmountPx > 0.25f) {
                 lens(
                     refractionHeight = lensHeightPx,
                     refractionAmount = lensAmountPx,
                     depthEffect = true,
-                    chromaticAberration = true,
+                    chromaticAberration = dispersionStrength > 0.02f,
+                    dispersionIntensity = dispersionStrength,
                 )
             }
         }
     }
-    val fill = surfaceTintColor.copy(alpha = SURFACE_OPACITY)
+    val highlightProvider = remember<() -> Highlight?>(rimColor, tiltState) {
+        {
+            Highlight(
+                radius = 1.25.dp,
+                color = rimColor,
+                angleDegrees = tiltState?.angleDegrees ?: 45f,
+                fresnelStrength = 0.56f + (tiltState?.fresnelBoost ?: 0f),
+            )
+        }
+    }
+    val fill = surfaceTintColor.copy(alpha = surfaceOpacity)
     val onDrawSurfaceLambda = remember<DrawScope.() -> Unit>(fill) {
         {
             drawRect(color = fill, size = size)
@@ -219,7 +323,7 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
         backdrop = backdrop,
         shape = shapeLambda,
         effects = effectsLambda,
-        highlight = DefaultGlassHighlight,
+        highlight = highlightProvider,
         shadow = DefaultGlassShadow,
         onDrawSurface = onDrawSurfaceLambda,
         exportedBackdrop = exportedBackdrop,

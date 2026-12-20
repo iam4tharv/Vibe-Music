@@ -30,6 +30,8 @@ data class RawArtistMapItem(
 @Serializable
 data class RawArtistMap(
     @SerialName("primary_artists") val primaryArtists: List<RawArtistMapItem> = emptyList(),
+    @SerialName("featured_artists") val featuredArtists: List<RawArtistMapItem> = emptyList(),
+    val artists: List<RawArtistMapItem> = emptyList(),
 )
 
 @Serializable
@@ -38,6 +40,9 @@ data class RawMoreInfo(
     val album: String = "",
     @SerialName("encrypted_media_url") val encryptedMediaUrl: String = "",
     val duration: String = "",
+    val music: String = "",
+    @SerialName("primary_artists") val primaryArtistsText: String = "",
+    val singers: String = "",
     /**
      * Whether a 320kbps rendition exists, as `"true"`/`"false"`.
      *
@@ -53,6 +58,34 @@ data class RawMoreInfo(
 /** A decoded CDN URL and the bitrate it will really deliver. */
 data class SaavnStream(val url: String, val kbps: Int?)
 
+internal fun unescapeSaavnHtml(text: String): String {
+    if (text.isEmpty() || !text.contains('&')) return text
+    return text
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+internal fun RawSongItem.cleaned(): RawSongItem = copy(
+    title = unescapeSaavnHtml(title),
+    subtitle = unescapeSaavnHtml(subtitle),
+    moreInfo = moreInfo.copy(
+        album = unescapeSaavnHtml(moreInfo.album),
+        music = unescapeSaavnHtml(moreInfo.music),
+        primaryArtistsText = unescapeSaavnHtml(moreInfo.primaryArtistsText),
+        singers = unescapeSaavnHtml(moreInfo.singers),
+        artistMap = moreInfo.artistMap.copy(
+            primaryArtists = moreInfo.artistMap.primaryArtists.map { it.copy(name = unescapeSaavnHtml(it.name)) },
+            featuredArtists = moreInfo.artistMap.featuredArtists.map { it.copy(name = unescapeSaavnHtml(it.name)) },
+            artists = moreInfo.artistMap.artists.map { it.copy(name = unescapeSaavnHtml(it.name)) },
+        ),
+    ),
+)
+
 /**
  * Select the highest JioSaavn CDN rendition without losing URL parameters.
  *
@@ -65,20 +98,21 @@ data class SaavnStream(val url: String, val kbps: Int?)
  */
 internal fun selectBestSaavnStream(decryptedUrl: String, supports320: Boolean): SaavnStream? {
     if (decryptedUrl.isBlank()) return null
+    val httpsUrl = decryptedUrl.replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
     val rendition = Regex(
         "_(48|96|160|320)\\.(mp4|aac|mp3|flac)(?=[?#]|$)",
         RegexOption.IGNORE_CASE,
-    ).find(decryptedUrl)
+    ).find(httpsUrl)
         // An unrecognised URL must not be labelled 320 merely because the
         // catalogue says that rendition exists; no rewrite was actually made.
-        ?: return SaavnStream(decryptedUrl, null)
+        ?: return SaavnStream(httpsUrl, null)
 
     val offered = rendition.groupValues[1].toInt()
-    if (!supports320) return SaavnStream(decryptedUrl, offered)
+    if (!supports320) return SaavnStream(httpsUrl, offered)
 
     val extension = rendition.groupValues[2]
     return SaavnStream(
-        decryptedUrl.replaceRange(rendition.range, "_320.$extension"),
+        httpsUrl.replaceRange(rendition.range, "_320.$extension"),
         320,
     )
 }
@@ -87,6 +121,7 @@ internal fun selectBestSaavnStream(decryptedUrl: String, supports320: Boolean): 
 data class RawSongItem(
     val id: String = "",
     val title: String = "",
+    val subtitle: String = "",
     val image: String = "",
     /** JioSaavn sends this as the string `"1"` or `"0"`. */
     @SerialName("explicit_content") val explicitContent: String = "",
@@ -94,6 +129,18 @@ data class RawSongItem(
 ) {
     val isExplicit: Boolean
         get() = explicitContent == "1" || explicitContent.equals("true", ignoreCase = true)
+
+    fun resolvedArtistName(): String {
+        val primary = moreInfo.artistMap.primaryArtists.map { it.name.trim() }.filter { it.isNotEmpty() }
+        if (primary.isNotEmpty()) return primary.joinToString(", ")
+        if (moreInfo.primaryArtistsText.isNotBlank()) return moreInfo.primaryArtistsText.trim()
+        if (moreInfo.singers.isNotBlank()) return moreInfo.singers.trim()
+        val allArtists = moreInfo.artistMap.artists.map { it.name.trim() }.filter { it.isNotEmpty() }
+        if (allArtists.isNotEmpty()) return allArtists.joinToString(", ")
+        if (moreInfo.music.isNotBlank()) return moreInfo.music.trim()
+        if (subtitle.isNotBlank()) return subtitle.substringBefore(" - ").trim()
+        return "Unknown Artist"
+    }
 }
 
 @Serializable
@@ -121,10 +168,13 @@ object JioSaavnService {
     // https://www.jiosaavn.com/api.php
     private val BASE_URL = String(Base64.decode("aHR0cHM6Ly93d3cuamlvc2Fhdm4uY29tL2FwaS5waHA=", Base64.DEFAULT), Charsets.UTF_8)
 
+    private val streamCache = java.util.concurrent.ConcurrentHashMap<String, SaavnStream>()
+
     private val json = Json {
         isLenient = true
         ignoreUnknownKeys = true
         explicitNulls = false
+        coerceInputValues = true
     }
 
     // Note: Vibe Music uses OkHttp engine for ktor
@@ -132,9 +182,9 @@ object JioSaavnService {
         HttpClient(OkHttp) {
             install(ContentNegotiation) { json(json) }
             install(HttpTimeout) {
-                requestTimeoutMillis = 6_000
-                connectTimeoutMillis = 4_000
-                socketTimeoutMillis = 6_000
+                requestTimeoutMillis = 8_000
+                connectTimeoutMillis = 5_000
+                socketTimeoutMillis = 8_000
             }
             defaultRequest {
                 url(BASE_URL)
@@ -165,33 +215,28 @@ object JioSaavnService {
         }
     }
 
-    /**
-     * The best CDN URL this track really has, and the bitrate it will deliver.
-     *
-     * The rewrite to `_320` is conditional on [RawMoreInfo.supports320] rather
-     * than applied to everything. Rewriting unconditionally is not an upgrade —
-     * the CDN has no 320 rendition to serve for a track that hasn't got one —
-     * and the old code did it anyway *and* then reported a flat 320 upstream.
-     * A 96kbps stream advertised as 320 clears
-     * [SourceResolver.worthSwapping][com.music.vibe.data.sources.SourceResolver]
-     * against YouTube's 160kbps Opus, so the listener was swapped down to a
-     * third of the bitrate on a line that claimed twice YouTube's.
-     */
     private fun bestStream(encryptedUrl: String, supports320: Boolean): SaavnStream? {
         val decryptedUrl = decryptUrl(encryptedUrl)
         return selectBestSaavnStream(decryptedUrl, supports320)
     }
 
+    private fun cacheStreamFor(item: RawSongItem) {
+        if (item.id.isBlank() || item.moreInfo.encryptedMediaUrl.isBlank()) return
+        bestStream(item.moreInfo.encryptedMediaUrl, item.moreInfo.supports320)?.let { stream ->
+            streamCache[item.id] = stream
+        }
+    }
+
     suspend fun searchSongs(query: String): List<RawSongItem> = runCatching {
-        val response = client.get("") {
+        val response = client.get(BASE_URL) {
             parameter("__call", "search.getResults")
             parameter("_format", "json")
             parameter("_marker", "0")
             parameter("api_version", "4")
-            parameter("ctx", "android")
+            parameter("ctx", "web6dot0")
             parameter("q", query)
             parameter("p", "1")
-            parameter("n", "10")
+            parameter("n", "15")
         }
 
         if (response.status != HttpStatusCode.OK) {
@@ -200,20 +245,25 @@ object JioSaavnService {
         }
 
         val body = json.decodeFromString<RawSearchResponse>(response.bodyAsText())
-        body.results
+        body.results.map { raw ->
+            val cleaned = raw.cleaned()
+            cacheStreamFor(cleaned)
+            cleaned
+        }
     }.getOrElse {
         TrackLog.w(TAG, "Saavn search error: ${it.message}")
         emptyList()
     }
 
     suspend fun getStreamUrl(saavnSongId: String): SaavnStream? {
+        streamCache[saavnSongId]?.let { return it }
         val result = runCatching {
-            val response = client.get("") {
+            val response = client.get(BASE_URL) {
                 parameter("__call", "song.getDetails")
                 parameter("_format", "json")
                 parameter("_marker", "0")
                 parameter("api_version", "4")
-                parameter("ctx", "android")
+                parameter("ctx", "web6dot0")
                 parameter("pids", saavnSongId)
             }
 
@@ -222,24 +272,19 @@ object JioSaavnService {
                 return@runCatching null
             }
 
-            // `song.getDetails` does not answer with the `{"songs":[…]}`
-            // envelope `search.getResults` uses. It answers with a map keyed by
-            // the id that was asked for — `{"5xceLLNe":{…}}` — so decoding it
-            // as [RawSongsResponse] found no `songs` key, produced an empty
-            // list under `ignoreUnknownKeys`, and returned null without an
-            // error or an exception to explain itself. Both shapes are read
-            // here so neither endpoint changing its mind breaks the other.
             val root = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
                 ?: return@runCatching null
             val songElement = (root["songs"] as? JsonArray)?.firstOrNull()
+                ?: (root[saavnSongId] as? JsonObject)
                 ?: root.values.firstOrNull { it is JsonObject }
                 ?: run {
                     TrackLog.w(TAG, "Saavn getDetails held no song for $saavnSongId")
                     return@runCatching null
                 }
-            val rawSong = json.decodeFromJsonElement(RawSongItem.serializer(), songElement)
-
-            bestStream(rawSong.moreInfo.encryptedMediaUrl, rawSong.moreInfo.supports320)
+            val rawSong = json.decodeFromJsonElement(RawSongItem.serializer(), songElement).cleaned()
+            bestStream(rawSong.moreInfo.encryptedMediaUrl, rawSong.moreInfo.supports320)?.also {
+                streamCache[saavnSongId] = it
+            }
         }
         return result.onFailure { TrackLog.w(TAG, "Saavn getDetails error: ${it.message}") }.getOrNull()
     }

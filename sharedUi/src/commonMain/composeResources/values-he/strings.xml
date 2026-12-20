@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">נותח</string>
     <string name="analysis_in_progress">מנתח…</string>
     <string name="analysis_refining">נותח, משפר…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">מחפש את השירים בתיקיית המוזיקה המקומית שלכם.</string>
     <string name="search_library_hint">שירים, אמנים ואלבומים</string>
     <string name="search_library_no_results">אין דבר במוזיקה המקומית שתואם ל-„%1$s”.</string>
+    <string name="podcast_episodes_empty">אין פרקים בעדכון זה.</string>
+    <string name="podcast_episodes_loading">טוען פרקים…</string>
+    <string name="podcasts">פודקאסטים</string>
+    <string name="podcasts_empty">אין עדיין פודקאסטים. עקוב אחר תוכנית ב-YouTube Music והיא תופיע כאן.</string>
+    <string name="search_podcasts">חפש פודקאסטים</string>
+    <string name="your_best_part">החלק הטוב ביותר שלך</string>
+    <string name="your_shows">התוכניות שלך</string>
 </resources>

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +16,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.music.vibe.data.DebugLog as Log
+import java.net.URI
+import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,6 +27,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 private const val MUSIC_ORIGIN = "https://music.youtube.com"
+private const val YOUTUBE_FALLBACK_ORIGIN = "https://www.youtube.com"
 
 private const val LOGIN_URL =
     "https://accounts.google.com/ServiceLogin" +
@@ -29,6 +35,9 @@ private const val LOGIN_URL =
     "&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
 private const val TAG = "VibeMusic"
+private const val AUTO_DETECT_POLL_MS = 200L
+private const val AUTO_DETECT_MAX_POLLS = 25
+private const val AUTO_DETECT_COOKIE_FALLBACK_POLL = 15
 
 /**
  * In-app Google sign-in for YouTube Music, and the way to change which channel
@@ -36,22 +45,14 @@ private const val TAG = "VibeMusic"
  *
  * [WebSessionMode.SIGN_IN] loads the standard Google web login with
  * `continue=music.youtube.com`. The user authenticates directly against
- * accounts.google.com (2FA, passkeys etc. all work — it's the real page). When
- * Google redirects back to music.youtube.com the listener confirms the profile
- * shown by the live page. This deliberately leaves a multiple-channel account
- * enough time to choose its Personal or Brand identity before anything is
- * saved. The browser's local Google cookies are cleared on the way in without
- * visiting Google's logout endpoint, so adding an account cannot invalidate a
- * previously saved session.
+ * accounts.google.com (2FA, passkeys etc. all work — it's the real page). As
+ * soon as Google redirects back to music.youtube.com with valid signing
+ * cookies and a signed-in page session, cookies and `ytcfg` identity are
+ * captured automatically without waiting for a manual button tap.
  *
- * [WebSessionMode.SWITCH_CHANNEL] keeps those cookies and opens YouTube Music
- * itself, so the listener can use the avatar menu's own Accounts list — the one
- * screen that authoritatively knows which channels exist and which is which.
- * Nothing is taken automatically there: the session is read when they say so,
- * by raising [captureRequest].
- *
- * Either way what is read is the page's own `ytcfg`, not a guess made later
- * from a server-side fetch. The credential itself never passes through app code.
+ * [WebSessionMode.SWITCH_CHANNEL] keeps existing cookies and opens YouTube Music
+ * itself, so the listener can use the avatar menu's own Accounts list and
+ * confirm the selected profile via [captureRequest].
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -68,19 +69,54 @@ fun YtMusicLoginScreen(
     captureRequest: Int = 0,
     /** Told when a capture was asked for and there was no session to take. */
     onCaptureUnavailable: () -> Unit = {},
-    /** True once a signed-in YouTube Music page is available for confirmation. */
+    /** True once a YouTube Music page is reached. */
     onPageReady: (Boolean) -> Unit = {},
+    /** Invoked when automatic login detection starts verifying a captured session. */
+    onAutoCaptureStarted: () -> Unit = {},
 ) {
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var onMusicOrigin by remember(mode) { mutableStateOf(false) }
+    var autoCaptureDispatched by remember(mode) { mutableStateOf(false) }
+
     val currentOnCaptured by rememberUpdatedState(onCaptured)
     val currentOnUnavailable by rememberUpdatedState(onCaptureUnavailable)
     val currentOnPageReady by rememberUpdatedState(onPageReady)
+    val currentOnAutoCaptureStarted by rememberUpdatedState(onAutoCaptureStarted)
 
     LaunchedEffect(captureRequest) {
         if (captureRequest == 0) return@LaunchedEffect
         val view = webView
         if (view == null) currentOnUnavailable()
         else captureFrom(view, currentOnCaptured, currentOnUnavailable)
+    }
+
+    LaunchedEffect(mode, onMusicOrigin) {
+        if (mode != WebSessionMode.SIGN_IN || !onMusicOrigin || autoCaptureDispatched) {
+            return@LaunchedEffect
+        }
+        for (attempt in 0 until AUTO_DETECT_MAX_POLLS) {
+            if (autoCaptureDispatched) return@LaunchedEffect
+            val view = webView ?: return@LaunchedEffect
+            if (!onMusicOrigin && !isMusicOriginUrl(view.url)) return@LaunchedEffect
+
+            val cookies = readMusicCookies()
+            if (cookies != null && AuthStore.hasApiSid(cookies)) {
+                val rawConfig = evaluateJs(view, YTCFG_PROBE)
+                val captured = parseCapturedSession(
+                    cookies = cookies,
+                    rawConfig = rawConfig,
+                    allowCookieOnlyFallback = attempt >= AUTO_DETECT_COOKIE_FALLBACK_POLL,
+                )
+                if (captured != null) {
+                    autoCaptureDispatched = true
+                    runCatching { CookieManager.getInstance().flush() }
+                    currentOnAutoCaptureStarted()
+                    currentOnCaptured(captured)
+                    return@LaunchedEffect
+                }
+            }
+            delay(AUTO_DETECT_POLL_MS)
+        }
     }
 
     AndroidView(
@@ -97,18 +133,28 @@ fun YtMusicLoginScreen(
                 settings.domStorageEnabled = true
 
                 webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        // Reaching the Music origin only enables confirmation.
-                        // A multi-channel login can still be waiting for the
-                        // listener to choose an identity on this very page.
-                        // Capturing automatically here is the race that used to
-                        // create a fake "Personal" profile and close too soon.
-                        currentOnPageReady(url?.startsWith(MUSIC_ORIGIN) == true)
+                    private fun handleNavigation(url: String?) {
+                        val onMusic = isMusicOriginUrl(url)
+                        onMusicOrigin = onMusic
+                        currentOnPageReady(onMusic)
                     }
 
-                    override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
-                        return true
+                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                        handleNavigation(url)
                     }
+
+                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                        handleNavigation(url)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        handleNavigation(url)
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?,
+                    ): Boolean = true
                 }
 
                 webView = this
@@ -116,6 +162,22 @@ fun YtMusicLoginScreen(
             }
         },
     )
+}
+
+private suspend fun evaluateJs(view: WebView, script: String): String? =
+    suspendCancellableCoroutine { cont ->
+        view.evaluateJavascript(script) { raw ->
+            if (cont.isActive) cont.resume(raw)
+        }
+    }
+
+private fun readMusicCookies(): String? {
+    val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
+    val primary = runCatching { manager.getCookie(MUSIC_ORIGIN) }.getOrNull()
+    if (primary != null && AuthStore.hasApiSid(primary)) return primary
+    val fallback = runCatching { manager.getCookie(YOUTUBE_FALLBACK_ORIGIN) }.getOrNull()
+    if (fallback != null && AuthStore.hasApiSid(fallback)) return fallback
+    return primary ?: fallback
 }
 
 /**
@@ -131,7 +193,7 @@ private fun captureFrom(
     onCaptured: (CapturedSession) -> Unit,
     onUnavailable: () -> Unit,
 ) {
-    val cookies = CookieManager.getInstance().getCookie(MUSIC_ORIGIN)
+    val cookies = readMusicCookies()
     if (cookies == null || !AuthStore.hasApiSid(cookies)) {
         onUnavailable()
         return
@@ -139,33 +201,62 @@ private fun captureFrom(
     // Flushed here rather than left to the WebView's own schedule: the screen
     // is usually closing in the next frame, and a cookie jar written after
     // that is a jar the next sign-in reads instead of this one.
-    CookieManager.getInstance().flush()
+    runCatching { CookieManager.getInstance().flush() }
 
     view.evaluateJavascript(YTCFG_PROBE) { raw ->
-        val config = raw.parseConfig()
-        val loggedIn = config?.get("loggedIn").let {
-            it is JsonPrimitive && it.content == "true"
-        }
-        if (config == null || !loggedIn) {
+        val session = parseCapturedSession(cookies = cookies, rawConfig = raw)
+        if (session == null) {
             Log.w(TAG, "confirmation requested before the page exposed a signed-in identity")
             onUnavailable()
             return@evaluateJavascript
         }
-        val pageId = config.string("pageId")
-        onCaptured(
-            CapturedSession(
-                cookie = cookies,
-                // A delegated identity is the most specific answer the live
-                // page can give. Otherwise normalise its DATASYNC_ID.
-                dataSyncId = pageId ?: normalizeDataSyncId(config.string("dataSyncId")),
-                pageId = pageId,
-                authUser = config.string("authUser"),
-                visitorData = config.string("visitorData"),
-                clientVersion = config.string("clientVersion"),
-                loggedIn = true,
-            ),
+        onCaptured(session)
+    }
+}
+
+@VisibleForTesting
+internal fun isMusicOriginUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    return uri.scheme.equals("https", ignoreCase = true) &&
+        uri.host.equals("music.youtube.com", ignoreCase = true)
+}
+
+@VisibleForTesting
+internal fun parseCapturedSession(
+    cookies: String?,
+    rawConfig: String?,
+    allowCookieOnlyFallback: Boolean = false,
+): CapturedSession? {
+    if (cookies.isNullOrBlank() || !AuthStore.hasApiSid(cookies)) return null
+    val config = rawConfig.parseConfig()
+    val loggedIn = config?.get("loggedIn").let {
+        it is JsonPrimitive && it.content == "true"
+    }
+    if (config == null || !loggedIn) {
+        if (!allowCookieOnlyFallback) return null
+        return CapturedSession(
+            cookie = cookies,
+            pageId = null,
+            dataSyncId = null,
+            authUser = null,
+            visitorData = null,
+            clientVersion = null,
+            loggedIn = true,
         )
     }
+    val pageId = config.string("pageId")
+    return CapturedSession(
+        cookie = cookies,
+        // A delegated identity is the most specific answer the live
+        // page can give. Otherwise normalise its DATASYNC_ID.
+        dataSyncId = pageId ?: normalizeDataSyncId(config.string("dataSyncId")),
+        pageId = pageId,
+        authUser = config.string("authUser"),
+        visitorData = config.string("visitorData"),
+        clientVersion = config.string("clientVersion"),
+        loggedIn = true,
+    )
 }
 
 /**

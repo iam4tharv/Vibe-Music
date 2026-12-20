@@ -79,8 +79,8 @@ fun AccountProfileSelector(
                 .fillMaxWidth()
                 .clip(shape)
                 .then(
-                    if (reduceDynamicBlur) {
-                        Modifier.background(MaterialTheme.colorScheme.surface)
+                    if (com.music.vibe.ui.components.shouldUsePerformanceTranslucentSurface()) {
+                        Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
                     } else {
                         Modifier.optimizedHazeEffect(
                             state = hazeState,
@@ -91,25 +91,29 @@ fun AccountProfileSelector(
                 .clickable(onClick = {}),
         ) {
             LazyColumn {
-                item { Text(stringResource(R.string.switch_account), style = MaterialTheme.typography.titleLarge,
+                item(key = "header:switch_account", contentType = "selector_header") { Text(stringResource(R.string.switch_account), style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(20.dp, 18.dp, 20.dp, 8.dp)) }
                 accounts.forEach { account ->
-                item {
+                item(key = "account:${account.accountId}", contentType = "account_header") {
                     Text(account.email.ifBlank { account.name.ifBlank { stringResource(R.string.accounts) } },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(20.dp, 12.dp, 20.dp, 4.dp))
                 }
-                items(account.profiles.size) { index ->
+                items(
+                    count = account.profiles.size,
+                    key = { index -> "profile:${account.accountId}:${account.profiles[index].profileId}" },
+                    contentType = { "account_profile_row" },
+                ) { index ->
                     val profile = account.profiles[index]
                     ProfileRow(profile, account.accountId == activeAccountId && profile.profileId == activeProfileId,
                         managing, { onSelect(account, profile); onDismiss() }, { onRemoveAccount(account) })
                 }
                 }
-                item { SelectorAction(Icons.Rounded.Add, stringResource(R.string.add_account), onAddAccount) }
-                item { SelectorAction(Icons.Rounded.ManageAccounts, stringResource(R.string.manage_accounts)) { managing = !managing } }
-                item { SelectorAction(Icons.Rounded.Settings, stringResource(R.string.settings), onOpenSettings) }
+                item(key = "action:add_account", contentType = "selector_action") { SelectorAction(Icons.Rounded.Add, stringResource(R.string.add_account), onAddAccount) }
+                item(key = "action:manage_accounts", contentType = "selector_action") { SelectorAction(Icons.Rounded.ManageAccounts, stringResource(R.string.manage_accounts)) { managing = !managing } }
+                item(key = "action:settings", contentType = "selector_action") { SelectorAction(Icons.Rounded.Settings, stringResource(R.string.settings), onOpenSettings) }
             }
         }
     }
@@ -121,7 +125,7 @@ fun AccountProfileSelector(
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.RadioButton, onClick = if (managing) onRemove else onClick)
         .semantics { contentDescription = description }
         .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (profile.avatar != null) AsyncImage(profile.avatar, null, Modifier.size(38.dp).clip(MaterialTheme.shapes.extraLarge))
+        if (profile.avatar != null) AsyncImage(rememberSizedArtworkRequest(profile.avatar), null, Modifier.size(38.dp).clip(MaterialTheme.shapes.extraLarge))
         else Icon(Icons.Rounded.Person, null, Modifier.size(38.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) {
             Text(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)

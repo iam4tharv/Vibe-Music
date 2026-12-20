@@ -203,7 +203,35 @@ private data class Seed(
     val topBandLuminance: Float,
 )
 
+/**
+ * Optional native accelerator hook for RGB555 median-cut quantization, bottom-edge
+ * wash mean, and WCAG top-band luminance extraction.
+ */
+object PaletteNativeHooks {
+    class RawSeed(
+        val dominantArgb: Int,
+        val vibrantArgb: Int,
+        val edgeArgb: Int,
+        val topBandLuminance: Float,
+        val scrimAlpha: Float,
+    )
+
+    @Volatile var extractSeed: ((pixels: IntArray, width: Int, height: Int) -> RawSeed?)? = null
+}
+
 private fun seedOf(bitmap: ImageBitmap): Seed? {
+    PaletteNativeHooks.extractSeed?.let { hook ->
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.readPixels(pixels, startX = 0, startY = 0, width = bitmap.width, height = bitmap.height)
+        hook(pixels, bitmap.width, bitmap.height)?.let { raw ->
+            return Seed(
+                dominant = Color(raw.dominantArgb),
+                vibrant = Color(raw.vibrantArgb),
+                edge = Color(raw.edgeArgb),
+                topBandLuminance = raw.topBandLuminance,
+            )
+        }
+    }
     fun swatches(clearFilters: Boolean) =
         paletteSwatches(bitmap, SWATCH_COUNT, clearFilters)
 

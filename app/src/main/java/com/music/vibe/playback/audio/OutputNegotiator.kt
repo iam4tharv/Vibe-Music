@@ -130,6 +130,7 @@ object OutputNegotiator {
         bluetoothTelemetry: BluetoothTelemetry? = null,
         delegateSupportsFloat: Boolean = true,
         delegateSupportsPcm24: Boolean = true,
+        delegateSupportsPcm32: Boolean = true,
         knownSystemMixerRateHz: Int? = null,
     ): OutputNegotiationResult {
         val decoder = DecoderDescriptor(
@@ -169,6 +170,7 @@ object OutputNegotiator {
             bluetoothTelemetry = bluetoothTelemetry,
             delegateSupportsFloat = delegateSupportsFloat,
             delegateSupportsPcm24 = delegateSupportsPcm24,
+            delegateSupportsPcm32 = delegateSupportsPcm32,
             knownSystemMixerRateHz = knownSystemMixerRateHz,
         )
 
@@ -195,10 +197,12 @@ object OutputNegotiator {
         bluetoothTelemetry: BluetoothTelemetry?,
         delegateSupportsFloat: Boolean,
         delegateSupportsPcm24: Boolean,
+        delegateSupportsPcm32: Boolean,
         knownSystemMixerRateHz: Int?,
     ): OutputDescriptor {
         val advertisesFloat = advertisedEncodings.contains(AudioFormat.ENCODING_PCM_FLOAT)
         val advertisesPcm24 = advertisedEncodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED)
+        val advertisesPcm32 = advertisedEncodings.contains(AudioFormat.ENCODING_PCM_32BIT)
 
         // 1. Phone Speaker Safety Rule: Always cap at PCM16
         if (routeKind == AudioRouting.Kind.PHONE) {
@@ -236,10 +240,32 @@ object OutputNegotiator {
             }
 
             if (useBitPerfectApi) {
-                val bpEncoding = when {
-                    requestedMode == OutputPcmMode.FLOAT_32 && delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
-                    directSupport.bitPerfectEncoding == AudioFormat.ENCODING_PCM_FLOAT && delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
-                    else -> PcmEncoding.PCM_16BIT
+                val bpEncoding = when (directSupport.bitPerfectEncoding) {
+                    AudioFormat.ENCODING_PCM_32BIT -> when {
+                        delegateSupportsPcm32 -> PcmEncoding.PCM_32BIT
+                        delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                        delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                        else -> PcmEncoding.PCM_16BIT
+                    }
+                    AudioFormat.ENCODING_PCM_24BIT_PACKED -> when {
+                        delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                        delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                        else -> PcmEncoding.PCM_16BIT
+                    }
+                    AudioFormat.ENCODING_PCM_FLOAT -> when {
+                        delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                        delegateSupportsPcm32 -> PcmEncoding.PCM_32BIT
+                        delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                        else -> PcmEncoding.PCM_16BIT
+                    }
+                    AudioFormat.ENCODING_PCM_16BIT -> PcmEncoding.PCM_16BIT
+                    else -> when {
+                        requestedMode == OutputPcmMode.PCM_16 -> PcmEncoding.PCM_16BIT
+                        (source.bitDepth ?: 16) >= 32 && delegateSupportsPcm32 -> PcmEncoding.PCM_32BIT
+                        (source.bitDepth ?: 16) >= 24 && delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                        requestedMode == OutputPcmMode.FLOAT_32 && delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                        else -> PcmEncoding.PCM_16BIT
+                    }
                 }
                 val bpRate = directSupport.bitPerfectSampleRateHz ?: sampleRateHz
                 return OutputDescriptor(
@@ -275,109 +301,135 @@ object OutputNegotiator {
         }
 
         // 3. Android DIRECT Playback Evaluation (API 33+)
-        // Priority 3A: Direct Float32
-        if (requestedMode == OutputPcmMode.FLOAT_32 && directSupport.supportsFloat && delegateSupportsFloat) {
-            return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK_DIRECT,
-                encoding = PcmEncoding.PCM_FLOAT,
-                sampleRateHz = sampleRateHz,
-                channelCount = channelCount,
-                isDirect = true,
-                systemMixerRateHz = null,
-                fallbackReason = FallbackReason.NONE,
-                fallbackDetail = null,
-            )
-        }
+        val sourceBitDepth = source.bitDepth ?: 16
+        val isSourceHighRes = sourceBitDepth > 16
+        val isFloatPreferredSource = source.encoding.startsWith("audio/dsd", ignoreCase = true) ||
+            source.encoding.equals("audio/mp4a-latm", ignoreCase = true) ||
+            source.encoding.equals("audio/aac", ignoreCase = true) ||
+            source.encoding.equals("audio/opus", ignoreCase = true) ||
+            source.encoding.equals("audio/mpeg", ignoreCase = true) ||
+            source.encoding.equals("audio/mp3", ignoreCase = true) ||
+            source.encoding.equals("audio/vorbis", ignoreCase = true)
 
-        // Priority 3B: Direct PCM24
-        val isSourceHighRes = (source.bitDepth ?: 16) > 16
-        if (requestedMode != OutputPcmMode.PCM_16 && isSourceHighRes && directSupport.supportsPcm24 && delegateSupportsPcm24) {
-            val fallbackReason = if (requestedMode == OutputPcmMode.FLOAT_32 && !directSupport.supportsFloat) {
-                FallbackReason.ROUTE_LIMITATION
-            } else {
-                FallbackReason.NONE
+        if (requestedMode == OutputPcmMode.PCM_16) {
+            if (directSupport.supportsPcm16) {
+                return OutputDescriptor(
+                    transport = TransportType.AUDIO_TRACK_DIRECT,
+                    encoding = PcmEncoding.PCM_16BIT,
+                    sampleRateHz = sampleRateHz,
+                    channelCount = channelCount,
+                    isDirect = true,
+                    systemMixerRateHz = null,
+                    fallbackReason = FallbackReason.NONE,
+                    fallbackDetail = null,
+                )
             }
-            val fallbackDetail = if (fallbackReason != FallbackReason.NONE) {
-                "Route exposes direct 24-bit PCM (Float32 converted to packed 24-bit)"
-            } else {
-                null
+        } else {
+            val directCandidate: PcmEncoding? = when {
+                // Float-native decoded streams (DSD, lossy): Float32 -> PCM32 -> PCM24 -> PCM16
+                isFloatPreferredSource -> when {
+                    directSupport.supportsFloat && delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                    directSupport.supportsPcm32 && delegateSupportsPcm32 -> PcmEncoding.PCM_32BIT
+                    directSupport.supportsPcm24 && delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                    directSupport.supportsPcm16 -> PcmEncoding.PCM_16BIT
+                    else -> null
+                }
+                // 32-bit integer PCM sources: exact 32-bit int first -> Float32 -> 24-bit -> 16-bit
+                sourceBitDepth >= 32 -> when {
+                    directSupport.supportsPcm32 && delegateSupportsPcm32 -> PcmEncoding.PCM_32BIT
+                    directSupport.supportsFloat && delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                    directSupport.supportsPcm24 && delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                    directSupport.supportsPcm16 -> PcmEncoding.PCM_16BIT
+                    else -> null
+                }
+                // 24-bit integer PCM sources: exact 24-bit first -> 32-bit lossless int -> Float32 -> 16-bit
+                sourceBitDepth >= 24 -> when {
+                    directSupport.supportsPcm24 && delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                    directSupport.supportsPcm32 && delegateSupportsPcm32 -> PcmEncoding.PCM_32BIT
+                    directSupport.supportsFloat && delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                    directSupport.supportsPcm16 -> PcmEncoding.PCM_16BIT
+                    else -> null
+                }
+                // 16-bit integer PCM sources: exact 16-bit first -> 24-bit -> 32-bit -> Float32
+                else -> when {
+                    directSupport.supportsPcm16 -> PcmEncoding.PCM_16BIT
+                    directSupport.supportsPcm24 && delegateSupportsPcm24 -> PcmEncoding.PCM_24BIT_PACKED
+                    directSupport.supportsPcm32 && delegateSupportsPcm32 -> PcmEncoding.PCM_32BIT
+                    directSupport.supportsFloat && delegateSupportsFloat -> PcmEncoding.PCM_FLOAT
+                    else -> null
+                }
             }
-            return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK_DIRECT,
-                encoding = PcmEncoding.PCM_24BIT_PACKED,
-                sampleRateHz = sampleRateHz,
-                channelCount = channelCount,
-                isDirect = true,
-                systemMixerRateHz = null,
-                fallbackReason = fallbackReason,
-                fallbackDetail = fallbackDetail,
-            )
-        }
 
-        // Priority 3C: Direct PCM16
-        if (directSupport.supportsPcm16) {
-            val fallbackReason = when {
-                requestedMode == OutputPcmMode.PCM_16 -> FallbackReason.NONE
-                requestedMode == OutputPcmMode.FLOAT_32 -> FallbackReason.ROUTE_LIMITATION
-                isSourceHighRes -> FallbackReason.ROUTE_LIMITATION
-                else -> FallbackReason.NONE
+            if (directCandidate != null) {
+                val (fallbackReason, fallbackDetail) = when {
+                    sourceBitDepth >= 32 && !isFloatPreferredSource && directCandidate != PcmEncoding.PCM_32BIT -> {
+                        val lost = if (directCandidate == PcmEncoding.PCM_FLOAT) {
+                            "Route does not expose direct 32-bit PCM (Float32 drops 8 LSBs)"
+                        } else {
+                            "Route does not expose direct 32-bit PCM (narrowed to ${directCandidate.bitDepth}-bit)"
+                        }
+                        FallbackReason.ROUTE_LIMITATION to lost
+                    }
+                    isSourceHighRes && directCandidate == PcmEncoding.PCM_16BIT ->
+                        FallbackReason.ROUTE_LIMITATION to "Route does not expose direct high-res PCM (using direct 16-bit PCM)"
+                    else -> FallbackReason.NONE to null
+                }
+                return OutputDescriptor(
+                    transport = TransportType.AUDIO_TRACK_DIRECT,
+                    encoding = directCandidate,
+                    sampleRateHz = sampleRateHz,
+                    channelCount = channelCount,
+                    isDirect = true,
+                    systemMixerRateHz = null,
+                    fallbackReason = fallbackReason,
+                    fallbackDetail = fallbackDetail,
+                )
             }
-            val fallbackDetail = when {
-                requestedMode == OutputPcmMode.FLOAT_32 ->
-                    "Route does not expose direct Float32 or 24-bit PCM (using direct 16-bit PCM)"
-                isSourceHighRes ->
-                    "Route does not expose direct 24-bit PCM (using direct 16-bit PCM)"
-                else -> null
-            }
-            return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK_DIRECT,
-                encoding = PcmEncoding.PCM_16BIT,
-                sampleRateHz = sampleRateHz,
-                channelCount = channelCount,
-                isDirect = true,
-                systemMixerRateHz = null,
-                fallbackReason = fallbackReason,
-                fallbackDetail = fallbackDetail,
-            )
         }
 
         // 4. External Route High-Bit-Depth Capabilities (Bluetooth / Wired / USB AudioTrack)
-        val canUseFloat = AudioOutputPolicy.shouldUseFloatOutput(requestedMode, routeKind, advertisesFloat) &&
-            delegateSupportsFloat
-        if (canUseFloat) {
-            return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK,
-                encoding = PcmEncoding.PCM_FLOAT,
-                sampleRateHz = sampleRateHz,
-                channelCount = channelCount,
-                isDirect = false,
-                systemMixerRateHz = knownSystemMixerRateHz,
-                fallbackReason = FallbackReason.NONE,
-                fallbackDetail = null,
-            )
-        }
-
-        if (requestedMode != OutputPcmMode.PCM_16 && isSourceHighRes && advertisesPcm24 && delegateSupportsPcm24) {
-            val fallbackReason = if (requestedMode == OutputPcmMode.FLOAT_32) {
-                FallbackReason.ROUTE_LIMITATION
-            } else {
-                FallbackReason.NONE
+        val advertisesHighRes = advertisesFloat || advertisesPcm24 || advertisesPcm32
+        val canUseHighRes = AudioOutputPolicy.shouldUseFloatOutput(
+            requestedMode = requestedMode,
+            routeKind = routeKind,
+            advertisesPcmFloat = advertisesFloat,
+            advertisesHighResPcm = advertisesHighRes,
+        )
+        if (canUseHighRes) {
+            val sharedEncoding = when {
+                !isFloatPreferredSource && sourceBitDepth >= 32 && advertisesPcm32 && delegateSupportsPcm32 ->
+                    PcmEncoding.PCM_32BIT
+                !isFloatPreferredSource && sourceBitDepth == 24 && advertisesPcm24 && delegateSupportsPcm24 ->
+                    PcmEncoding.PCM_24BIT_PACKED
+                !isFloatPreferredSource && sourceBitDepth == 24 && advertisesPcm32 && delegateSupportsPcm32 ->
+                    PcmEncoding.PCM_32BIT
+                advertisesFloat && delegateSupportsFloat ->
+                    PcmEncoding.PCM_FLOAT
+                advertisesPcm32 && delegateSupportsPcm32 ->
+                    PcmEncoding.PCM_32BIT
+                advertisesPcm24 && delegateSupportsPcm24 ->
+                    PcmEncoding.PCM_24BIT_PACKED
+                delegateSupportsFloat ->
+                    PcmEncoding.PCM_FLOAT
+                else -> null
             }
-            val fallbackDetail = if (fallbackReason != FallbackReason.NONE) {
-                "${routeKind.name} route advertises 24-bit PCM (Float32 converted to packed 24-bit)"
-            } else {
-                null
+            if (sharedEncoding != null) {
+                val (fallbackReason, fallbackDetail) = when {
+                    sourceBitDepth >= 32 && !isFloatPreferredSource && sharedEncoding != PcmEncoding.PCM_32BIT ->
+                        FallbackReason.ROUTE_LIMITATION to "${routeKind.name} route uses ${sharedEncoding.name} instead of 32-bit PCM"
+                    else -> FallbackReason.NONE to null
+                }
+                return OutputDescriptor(
+                    transport = TransportType.AUDIO_TRACK,
+                    encoding = sharedEncoding,
+                    sampleRateHz = sampleRateHz,
+                    channelCount = channelCount,
+                    isDirect = false,
+                    systemMixerRateHz = knownSystemMixerRateHz,
+                    fallbackReason = fallbackReason,
+                    fallbackDetail = fallbackDetail,
+                )
             }
-            return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK,
-                encoding = PcmEncoding.PCM_24BIT_PACKED,
-                sampleRateHz = sampleRateHz,
-                channelCount = channelCount,
-                isDirect = false,
-                systemMixerRateHz = knownSystemMixerRateHz,
-                fallbackReason = fallbackReason,
-                fallbackDetail = fallbackDetail,
-            )
         }
 
         // 5. 16-bit PCM Fallback

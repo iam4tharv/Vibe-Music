@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">analysiert</string>
     <string name="analysis_in_progress">wird analysiert…</string>
     <string name="analysis_refining">analysiert, wird verfeinert…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">Durchsuche die Songs in deinem Ordner für lokale Musik.</string>
     <string name="search_library_hint">Songs, Künstler und Alben</string>
     <string name="search_library_no_results">Nichts in der lokalen Musik passt zu „%1$s“.</string>
+    <string name="podcast_episodes_empty">Keine Folgen in diesem Feed.</string>
+    <string name="podcast_episodes_loading">Folgen werden geladen…</string>
+    <string name="podcasts">Podcasts</string>
+    <string name="podcasts_empty">Noch keine Podcasts. Folge einer Sendung auf YouTube Music, damit sie hier erscheint.</string>
+    <string name="search_podcasts">Podcasts suchen</string>
+    <string name="your_best_part">Deine beste Stelle</string>
+    <string name="your_shows">Deine Shows</string>
 </resources>

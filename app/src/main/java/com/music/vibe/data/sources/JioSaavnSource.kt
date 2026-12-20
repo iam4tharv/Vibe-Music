@@ -33,8 +33,7 @@ class JioSaavnSource(
             }' ${it.moreInfo.duration}s id=${it.id} album='${it.moreInfo.album}' " +
                 "explicit=${it.explicitContent}" }.takeIf { results.isNotEmpty() }.orEmpty())
         return results.take(limit).map { raw ->
-            val primaryArtists = raw.moreInfo.artistMap.primaryArtists.joinToString(", ") { it.name }
-            val artistName = primaryArtists.ifBlank { "Unknown Artist" }
+            val artistName = raw.resolvedArtistName()
             
             // Generate higher quality thumbnail link (e.g. 500x500)
             val thumbnail = raw.image
@@ -59,7 +58,7 @@ class JioSaavnSource(
                     val s = seconds % 60
                     String.format("%d:%02d", m, s)
                 },
-                sourceQuality = "LOSSLESS",
+                sourceQuality = if (raw.moreInfo.supports320) "320kbps" else "HIGH",
                 isExplicit = raw.isExplicit,
             )
         }
@@ -86,11 +85,14 @@ class JioSaavnSource(
             return null
         }
         TrackLog.d(TAG, "  ✓ JioSaavn ${stream.kbps ?: "?"}kbps ${stream.url.take(96)}")
-        val isFlac = stream.url.contains(".flac", ignoreCase = true) || stream.kbps == 320 || stream.kbps == null
+        val isFlac = stream.url.contains(".flac", ignoreCase = true)
         val codec = if (isFlac) "flac" else "mp4"
         return SourceStream(
             url = stream.url,
-            format = StreamFormat(codec = codec, kbps = if (codec == "flac") null else stream.kbps),
+            format = StreamFormat(
+                codec = codec,
+                kbps = if (isFlac) null else (stream.kbps ?: 320),
+            ),
         )
     }
 

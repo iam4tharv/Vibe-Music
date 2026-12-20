@@ -32,20 +32,42 @@ enum class EqualizerPreset(vararg val bandsDb: Float) {
     CLASSICAL(3f, 2f, 0f, 0f, 1f, 2.5f, 3f),
     SMALL_SPEAKERS(5f, 4f, 2f, 0.5f, 0f, -1f, -2f),
     LATE_NIGHT(3f, 1f, 0f, 1.5f, 1f, -1f, -3f),
+    POP(-1.5f, 1.5f, 3.5f, 4f, 3f, 0.5f, -1f),
+    RNB(4.5f, 3.5f, 0.5f, -1.5f, 1.5f, 2f, 1.5f),
+    DANCE(6.5f, 4.5f, -1.5f, -1f, 2f, 4f, 4.5f),
+    METAL(5.5f, 3f, -2.5f, -3f, 2.5f, 4.5f, 4f),
+    PODCAST(-4.5f, -2f, 2f, 4.5f, 3.5f, 0.5f, -3.5f),
     CUSTOM,
     ;
 
-    val bands: List<Float> get() = bandsDb.toList()
+    val bands: List<Float>
+        get() = bandsDb.map { it.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB) }
 
     companion object {
+        const val MATCH_TOLERANCE_DB = 0.05f
+
         /**
          * The preset whose curve these bands are, or [CUSTOM] if they are
          * nobody's. Lets a restored backup name what it restored, and lets a
          * slider dragged back to where it started stop saying "Custom".
          */
-        fun matching(bandsDb: List<Float>): EqualizerPreset = entries.firstOrNull { preset ->
-            preset != CUSTOM && preset.bandsDb.size == bandsDb.size &&
-                preset.bandsDb.indices.all { kotlin.math.abs(preset.bandsDb[it] - bandsDb[it]) < 0.05f }
-        } ?: CUSTOM
+        fun matching(bandsDb: List<Float>): EqualizerPreset {
+            if (bandsDb.size != EqLayout.MANUAL_COUNT) return CUSTOM
+            return entries
+                .asSequence()
+                .filter { it != CUSTOM && it.bandsDb.size == bandsDb.size }
+                .mapNotNull { preset ->
+                    var maxDiff = 0f
+                    for (i in preset.bandsDb.indices) {
+                        val clamped = bandsDb[i].coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
+                        val diff = kotlin.math.abs(preset.bandsDb[i] - clamped)
+                        if (diff >= MATCH_TOLERANCE_DB) return@mapNotNull null
+                        if (diff > maxDiff) maxDiff = diff
+                    }
+                    preset to maxDiff
+                }
+                .minByOrNull { it.second }
+                ?.first ?: CUSTOM
+        }
     }
 }

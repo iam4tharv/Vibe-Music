@@ -51,23 +51,13 @@ object SourceResolver {
      * switch in one part of Settings quietly undoing a switch in another, and
      * the one being undone is the one attached to a bill.
      */
-    fun requestForNow(): StreamRequest {
-        val ceiling = AppSettings.effectiveAudioQuality
-        // Always the best the sources can do, bounded only by the connection's
-        // own ceiling. There used to be a "Prefer lossless" switch in front of
-        // this and it earned its removal: every source already degrades on its
-        // own terms — a module hands back its best rendition, JioSaavn its
-        // 320kbps AAC, YouTube its Opus — so switching it off asked the module
-        // for a *worse* file than it was holding (`StreamRequest.Best` maps to
-        // the module's `HIGH` tier) while changing nothing about the two lossy
-        // sources. It was a switch whose only real effect was to downgrade the
-        // one source that could do better.
-        return when {
-            ceiling == AudioQuality.LOSSLESS -> StreamRequest.Lossless
-            ceiling.maxKbps == Int.MAX_VALUE -> StreamRequest.Best
-            else -> StreamRequest.Capped(ceiling.maxKbps)
-        }
+    fun requestForQuality(ceiling: AudioQuality): StreamRequest = when {
+        ceiling == AudioQuality.LOSSLESS -> StreamRequest.Lossless
+        ceiling.maxKbps == Int.MAX_VALUE -> StreamRequest.Best
+        else -> StreamRequest.Capped(ceiling.maxKbps)
     }
+
+    fun requestForNow(): StreamRequest = requestForQuality(AppSettings.effectiveAudioQuality)
 
     /**
      * What to ask a source for on behalf of a file being kept.
@@ -129,6 +119,7 @@ object SourceResolver {
         album = uri.getQueryParameter("l"),
         isExplicit = uri.getQueryParameter("e")?.let { it == "1" },
         isVideo = uri.getQueryParameter("m") == "1",
+        isPodcast = uri.getQueryParameter("p") == "1",
     )
 
     /**
@@ -155,7 +146,7 @@ object SourceResolver {
         // asking first. This is the whole reason the list is ordered — it is
         // what makes "my own FLAC of this, if I have one, else stream it"
         // expressible.
-        if (request is StreamRequest.Lossless && pinned?.kind?.canServeLossless != true) {
+        if (!target.isPodcast && request is StreamRequest.Lossless && pinned?.kind?.canServeLossless != true) {
             for (source in rankedAbove(configId, active)) {
                 if (!source.kind.canServeLossless) continue
                 val upgraded = matchAndStream(source, target, request) ?: continue
@@ -214,7 +205,7 @@ object SourceResolver {
         // Video rows always use YouTube's own stream unless the listener
         // explicitly converts the current item in the player. A module match
         // is another recording and can be a wrong song altogether.
-        if (target.title.isBlank() || target.isVideo) return null
+        if (target.title.isBlank() || target.isVideo || target.isPodcast) return null
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
         val request = requestForNow()
@@ -228,6 +219,36 @@ object SourceResolver {
             TAG,
             "substituted: '${target.title}' served by ${source.displayName} over YouTube" +
                 " at ${stream.format.summary}" + if (stream.belowRequest) " (below request)" else "",
+        )
+        return stream
+    }
+
+    /**
+     * Last-resort rescue when YouTube itself refuses a track (for example,
+     * anonymous anti-bot block on a cloud/VPN IP, age gate, or region block).
+     *
+     * Unlike [substituteForYouTube], this consults *every* enabled non-YouTube
+     * source regardless of the current [AudioQuality] ceiling (for example,
+     * JioSaavn on Medium/Low or a lossless addon on High), because the
+     * alternative is total playback failure.
+     */
+    suspend fun fallbackForBlockedYouTube(
+        target: TrackMatcher.Target,
+        excludeConfigIds: Set<String> = emptySet(),
+    ): SourceStream? {
+        if (target.title.isBlank() || target.isVideo || target.isPodcast) return null
+        val candidates = SourceRegistry.active()
+            .filterNot { it.kind == SourceKind.YOUTUBE || it.configId in excludeConfigIds }
+        if (candidates.isEmpty()) return null
+        val (source, stream) = bestAcross(
+            sources = candidates,
+            target = target,
+            request = StreamRequest.Best,
+        ) ?: return null
+        TrackLog.d(
+            TAG,
+            "YouTube-blocked fallback: '${target.title}' served by ${source.displayName} " +
+                "at ${stream.format.summary}",
         )
         return stream
     }
@@ -282,8 +303,39 @@ object SourceResolver {
      * to YouTube, which is what the caller would have done anyway: nothing has
      * been pinned, so the ordinary resolve at playback time is untouched.
      */
+    /**
+     * Full chosen-quality resolution for an upcoming queued track.
+     *
+     * Queries all active sources ranked above YouTube that [quality] permits —
+     * including slower lossless and Dolby Atmos addons — with `waitForAll = true`
+     * so a fast lower-tier source cannot cancel a lossless/Atmos match while the
+     * current song is still playing.
+     */
+    suspend fun preloadForQuality(
+        target: TrackMatcher.Target,
+        quality: AudioQuality = AppSettings.effectiveAudioQuality,
+    ): SourceStream? {
+        if (target.title.isBlank() || target.isVideo || target.isPodcast) return null
+        val active = SourceRegistry.activeForQuality(quality)
+        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
+        val ranked = rankedAbove(youtube.configId, active)
+        if (ranked.isEmpty()) return null
+        val (source, stream) = bestAcross(
+            sources = ranked,
+            target = target,
+            request = requestForQuality(quality),
+            waitForAll = true,
+            strictLength = target.durationSec != null,
+        ) ?: return null
+        TrackLog.d(
+            TAG,
+            "[Preload] resolved '${target.title}' for $quality from ${source.displayName} at ${stream.format.summary}",
+        )
+        return stream
+    }
+
     suspend fun prefetchSubstitute(target: TrackMatcher.Target): SourceStream? {
-        if (target.title.isBlank() || target.isVideo) return null
+        if (target.title.isBlank() || target.isVideo || target.isPodcast) return null
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
         val quick = rankedAbove(youtube.configId, active).filter { it.kind.worthPrefetching }
@@ -352,7 +404,7 @@ object SourceResolver {
         playing: StreamFormat? = null,
         servedBy: String? = null,
     ): SourceStream? {
-        if (target.title.isBlank() || target.durationSec == null || target.isVideo) return null
+        if (target.title.isBlank() || target.durationSec == null || target.isVideo || target.isPodcast) return null
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
         val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
@@ -494,7 +546,7 @@ object SourceResolver {
         target: TrackMatcher.Target,
         request: StreamRequest = requestForDownload(),
     ): SourceStream? = coroutineScope {
-        if (target.title.isBlank()) return@coroutineScope null
+        if (target.title.isBlank() || target.isPodcast) return@coroutineScope null
         val wantsLossless = when (request) {
             is StreamRequest.Lossless -> true
             is StreamRequest.Best -> false
@@ -662,7 +714,8 @@ object SourceResolver {
         // [QualityUpgrade.needsLosslessFollowUp] already treats Atmos as final,
         // so this is the belt to that braces — it also covers the late answer
         // that arrives from a pass started before the Atmos stream landed.
-        if (playing?.isDolbyAtmos == true && !candidate.isDolbyAtmos) return false
+        if (playing?.isDolbyAtmos == true) return false
+        if (playing?.isLossless == true && !candidate.isDolbyAtmos) return false
         if (candidate.isLossless == true || candidate.isDolbyAtmos) return true
         val gain = (candidate.kbps ?: return false) - (playing?.kbps ?: return false)
         return gain >= UPGRADE_MIN_GAIN_KBPS
@@ -695,8 +748,8 @@ object SourceResolver {
      * [AudioCache][com.music.vibe.playback.AudioCache] decide how to treat
      * a YouTube id before anyone has asked a source for it.
      */
-    fun canSubstituteForYouTube(): Boolean =
-        SourceRegistry.activeForPlayback().indexOfFirst { it.kind == SourceKind.YOUTUBE } > 0
+    fun canSubstituteForYouTube(quality: AudioQuality = AppSettings.effectiveAudioQuality): Boolean =
+        SourceRegistry.activeForQuality(quality).indexOfFirst { it.kind == SourceKind.YOUTUBE } > 0
 
     /**
      * The sources ranked above [configId], in order.
@@ -871,6 +924,7 @@ object SourceResolver {
                 TrackMatcher.hasConflictingAlbums(matches, target)
             ) {
                 val canonical = TrackMatcher.uniquelyMostCreditedCloseMatch(matches, target)
+                    ?: matches.firstOrNull()
                 if (canonical == null) {
                     TrackLog.w(
                         TAG,
@@ -881,7 +935,7 @@ object SourceResolver {
                 TrackLog.d(
                     TAG,
                     "${source.displayName} resolved conflicting albums for '${target.title}' " +
-                        "using the uniquely fullest credit: '${canonical.artist}'",
+                        "using best match: '${canonical.artist}' (${canonical.albumName.orEmpty()})",
                 )
                 matches = listOf(canonical)
             }

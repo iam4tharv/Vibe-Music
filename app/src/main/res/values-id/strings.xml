@@ -1115,6 +1115,16 @@
 
     <string name="eq_preset_late_night">Late night</string>
 
+    <string name="eq_preset_pop">Pop</string>
+
+    <string name="eq_preset_rnb">R&amp;B</string>
+
+    <string name="eq_preset_dance">Dance</string>
+
+    <string name="eq_preset_metal">Metal</string>
+
+    <string name="eq_preset_podcast">Podcast</string>
+
     <string name="eq_preset_custom">Custom</string>
 
     <string name="translation_language">Translation language</string>
@@ -1267,4 +1277,94 @@
     <string name="spotify_track_unavailable">Lagu itu tidak ditemukan di YouTube Music</string>
     <string name="sleep_timer_custom">Kustom</string>
     <string name="start_sleep_timer">Mulai pengatur waktu tidur</string>
+
+    <string name="add_to_episodes_for_later">Tambahkan ke “Episode untuk nanti”</string>
+    <string name="audiobook_chapter_count">%1$d bab</string>
+    <string name="audiobook_chapters">Bab</string>
+    <string name="audiobook_no_chapters">Tidak ada bab yang ditemukan untuk buku ini.</string>
+    <string name="audiobook_read_by">Dibacakan oleh %1$s</string>
+    <string name="audiobooks">Buku audio</string>
+    <string name="audiobooks_empty">Tidak ada buku ditemukan.</string>
+    <string name="audiobooks_loading">Memuat buku…</string>
+    <string name="audiobooks_search_hint">Cari buku</string>
+    <string name="audiobooks_subtitle">Buku domain publik yang dibacakan</string>
+    <string name="best_part_not_found">Tidak dapat menemukan bagian terbaik untuk %1$s</string>
+    <string name="continue_listening">Lanjutkan mendengarkan</string>
+    <string name="continue_listening_empty">Belum ada yang diputar.</string>
+    <string name="continue_listening_removed">Dihapus dari Lanjutkan mendengarkan</string>
+    <string name="download_all_episodes">Unduh semua episode</string>
+    <string name="download_book_confirm">Unduh %1$d bab?</string>
+    <string name="download_book_started">Mengunduh %1$d bab</string>
+    <string name="download_episode">Unduh episode</string>
+    <string name="download_episodes_confirm">Unduh %1$d episode?</string>
+    <string name="download_episodes_started">Mengunduh %1$d episode</string>
+    <string name="download_whole_book">Unduh seluruh buku</string>
+    <string name="episode_options">Opsi episode</string>
+    <string name="episodes_for_later">Episode untuk nanti</string>
+    <string name="like_episode">Sukai episode</string>
+    <string name="liked_podcasts">Podcast yang disukai</string>
+    <string name="liquid_glass_blur">Blur buram</string>
+    <string name="liquid_glass_blur_clear">Jernih</string>
+    <string name="liquid_glass_blur_value">%1$d dp</string>
+    <string name="liquid_glass_dispersion">Dispersi kromatik</string>
+    <string name="liquid_glass_refraction">Kedalaman refraksi</string>
+    <string name="liquid_glass_reset">Atur ulang bawaan Liquid Glass</string>
+    <string name="liquid_glass_tilt_highlight">Sorotan tepi responsif kemiringan</string>
+    <string name="liquid_glass_tilt_highlight_subtitle">Menggeser cahaya tepi kaca saat ponsel dimiringkan</string>
+    <string name="media_listened">Didengarkan</string>
+    <string name="media_resume">Lanjutkan %1$s</string>
+    <string name="monthly_views">%1$s tayangan bulanan</string>
+    <string name="newest_first">Terbaru dulu</string>
+    <string name="notification_action_next">Berikutnya</string>
+    <string name="notification_action_previous">Sebelumnya</string>
+    <string name="notification_ready_to_play">Siap diputar</string>
+    <string name="notification_tap_play_to_start">Ketuk putar untuk mulai mendengarkan</string>
+    <string name="oldest_first">Terlama dulu</string>
+    <string name="play_from_best_part">Putar dari bagian terbaik</string>
+    <string name="podcast_episodes_empty">Tidak ada episode di umpan ini.</string>
+    <string name="podcast_episodes_loading">Memuat episode…</string>
+    <string name="podcasts">Podcast</string>
+    <string name="podcasts_empty">Belum ada podcast. Ikuti acara di YouTube Music agar muncul di sini.</string>
+    <string name="podcasts_enabled_subtitle">Menonaktifkan tab, rak, dan filter pencarian. Unduhan yang sudah ada tetap tersimpan.</string>
+    <string name="release_action_community">Gabung komunitas</string>
+    <string name="release_action_continue">Lanjut ke musik</string>
+    <string name="release_action_donate">Donasi dengan UPI</string>
+    <string name="release_action_get_started">Mulai</string>
+    <string name="release_action_hide_changelog">Sembunyikan catatan perubahan</string>
+    <string name="release_action_star">Beri bintang di GitHub</string>
+    <string name="release_action_view_changelog">Lihat catatan perubahan</string>
+    <string name="release_banner_content_description">Banner tampilan rilis Vibe Music</string>
+    <string name="release_subtitle_fresh">Pemutar Audio Lossless · v%1$s</string>
+    <string name="release_subtitle_update">Diperbarui &amp; Siap · v%1$s</string>
+    <string name="release_view_github_releases">Lihat catatan perubahan lengkap di GitHub</string>
+    <string name="remove_from_continue_listening">Hapus dari “Lanjutkan mendengarkan”</string>
+    <string name="remove_from_episodes_for_later">Hapus dari “Episode untuk nanti”</string>
+    <string name="search_continue_listening">Cari episode atau acara</string>
+    <string name="search_podcasts">Cari podcast</string>
+    <string name="settings_best_part">Bagian terbaik</string>
+    <string name="settings_best_part_subtitle">Tampilkan tombol lompat cepat dan penanda untuk bagian puncak lagu</string>
+    <string name="settings_category_podcasts">Podcast</string>
+    <string name="smart_download">Unduhan pintar</string>
+    <string name="smart_download_cover">Episode ini dan beberapa berikutnya</string>
+    <string name="smart_download_started">Mengunduh %1$d episode</string>
+    <string name="unlike_episode">Batal sukai episode</string>
+    <string name="welcome_to_vibe_music">Selamat datang di Vibe Music</string>
+    <string name="whats_new_in_vibe_music">Yang Baru di %1$s</string>
+    <string name="your_best_part">Bagian terbaikmu</string>
+    <string name="your_shows">Acara kamu</string>
+    <string-array name="release_highlights">
+        <item>Impor Spotify latar belakang: cocokkan playlist dan album 200+ lagu dengan notifikasi progres dan simpan sebagian.</item>
+        <item>Playlist pintar: campuran dinamis otomatis untuk Paling Sering Diputar (30 Hari), Baru Ditambahkan, dan Favorit Terlupakan.</item>
+        <item>Aksi massal lagu: tekan lama atau ketuk Pilih untuk mengunduh, mengantrekan, menambah, atau menghapus banyak lagu sekaligus.</item>
+        <item>Cadangan penuh akun &amp; layanan: cadangkan dan pulihkan sesi YouTube Music serta layanan terhubung dengan mulus.</item>
+        <item>Audio &amp; tampilan lebih halus: riwayat dan unduhan berbasis SQLite, startup instan, dan pemutaran lossless yang disempurnakan.</item>
+    </string-array>
+    <string name="podcast_video_enabled">Video podcast</string>
+    <string name="podcast_video_enabled_subtitle">Putar video untuk episode yang memilikinya. Matikan untuk menghemat data atau tetap ke audio saja.</string>
+    <string name="podcast_video_on">Aktif</string>
+    <string name="podcast_video_off">Nonaktif</string>
+    <string name="podcast_switch_to_audio">Beralih ke audio saja</string>
+    <string name="podcast_watch_video">Tonton video</string>
+    <string name="podcast_keep_your_place">Tanpa kehilangan posisi</string>
+    <string name="podcast_video_badge_short">Video</string>
 </resources>

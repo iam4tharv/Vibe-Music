@@ -1,5 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
+<?xml version="1.0" encoding="utf-8" standalone="no"?><resources>
     <string name="analysis_complete">dianalisis</string>
     <string name="analysis_in_progress">menganalisis…</string>
     <string name="analysis_refining">dianalisis, menyempurnakan…</string>
@@ -200,4 +199,11 @@
     <string name="search_library_empty">Cari lagu di folder Musik Lokal Anda.</string>
     <string name="search_library_hint">Lagu, Artis, dan Album</string>
     <string name="search_library_no_results">Tidak ada di Musik Lokal yang cocok dengan “%1$s”.</string>
+    <string name="podcast_episodes_empty">Tidak ada episode di umpan ini.</string>
+    <string name="podcast_episodes_loading">Memuat episode…</string>
+    <string name="podcasts">Podcast</string>
+    <string name="podcasts_empty">Belum ada podcast. Ikuti acara di YouTube Music agar muncul di sini.</string>
+    <string name="search_podcasts">Cari podcast</string>
+    <string name="your_best_part">Bagian terbaikmu</string>
+    <string name="your_shows">Acara kamu</string>
 </resources>

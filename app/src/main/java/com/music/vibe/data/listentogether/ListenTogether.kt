@@ -220,30 +220,32 @@ object ListenTogether {
         explicitNulls = false
     }
 
-    private val http = HttpClient(OkHttp) {
-        engine {
-            config {
-                // Not the shared [Http.client]: that one is tuned for streaming
-                // media, and its read timeout would take down a socket that is
-                // merely quiet. A party can sit paused for ten minutes and the
-                // connection is not in trouble — the server's own heartbeat and
-                // the ping below are what say whether it is.
-                readTimeout(0, TimeUnit.MILLISECONDS)
-                connectTimeout(15, TimeUnit.SECONDS)
-                pingInterval(20, TimeUnit.SECONDS)
-                retryOnConnectionFailure(true)
+    private val http by lazy {
+        HttpClient(OkHttp) {
+            engine {
+                config {
+                    // Not the shared [Http.client]: that one is tuned for streaming
+                    // media, and its read timeout would take down a socket that is
+                    // merely quiet. A party can sit paused for ten minutes and the
+                    // connection is not in trouble — the server's own heartbeat and
+                    // the ping below are what say whether it is.
+                    readTimeout(0, TimeUnit.MILLISECONDS)
+                    connectTimeout(15, TimeUnit.SECONDS)
+                    pingInterval(20, TimeUnit.SECONDS)
+                    retryOnConnectionFailure(true)
+                }
             }
+            install(ContentNegotiation) { json(json) }
+            // Installed with no defaults so it changes nothing on its own — the
+            // socket in particular must stay open indefinitely. It exists so the
+            // health check can set a bound of its own; every other request is
+            // left to OkHttp's connect timeout above.
+            install(HttpTimeout)
+            install(WebSockets)
+            // Off, so a 409 "party full" can be read out of the body and shown as
+            // itself rather than arriving as a transport exception.
+            expectSuccess = false
         }
-        install(ContentNegotiation) { json(json) }
-        // Installed with no defaults so it changes nothing on its own — the
-        // socket in particular must stay open indefinitely. It exists so the
-        // health check can set a bound of its own; every other request is
-        // left to OkHttp's connect timeout above.
-        install(HttpTimeout)
-        install(WebSockets)
-        // Off, so a 409 "party full" can be read out of the body and shown as
-        // itself rather than arriving as a transport exception.
-        expectSuccess = false
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -455,6 +457,18 @@ object ListenTogether {
     private var activeResolutionJob: Job? = null
     private var resolutionGeneration = 0L
 
+    @Volatile
+    private var hasValidatedInternet: Boolean = false
+
+    @Volatile
+    private var lastNetworkHealthTriggerMs: Long = 0L
+
+    @Volatile
+    private var lastHealthFailureLogMs: Long = 0L
+
+    @Volatile
+    private var lastHealthFailureKey: String? = null
+
     fun setScreenActive(active: Boolean) {
         isScreenActive = active
         if (active) {
@@ -471,7 +485,11 @@ object ListenTogether {
                 refreshServerHealth(showChecking = false)
             }
             while (isActive) {
-                val delayMs = if (isScreenActive) 10_000L else 30_000L
+                val delayMs = when {
+                    isScreenActive -> 15_000L
+                    _serverConnectionState.value is ServerConnectionState.Offline -> 120_000L
+                    else -> 30_000L
+                }
                 delay(delayMs)
                 if (isScreenActive || _state.value.inParty) {
                     refreshServerHealth(showChecking = false)
@@ -569,16 +587,32 @@ object ListenTogether {
         val raw = resolveHttpBase(serverUrl)
         if (raw.isBlank()) return ProbeResult(isOnline = false, latencyMs = 0L)
         val start = clock.nowMs()
-        val isOnline = runCatching {
+        val isOnline = try {
             val response = http.get("$raw/healthz") {
                 timeout { requestTimeoutMillis = timeoutMs }
             }
-            if (!response.status.isSuccess()) return@runCatching false
-            val body = runCatching { response.bodyAsText() }.getOrDefault("")
-            body.contains("\"ok\":true")
-        }.getOrElse {
-            Log.w(TAG, "health check failed for ${redact(raw)}: ${redact(it.message)}")
+            if (!response.status.isSuccess()) {
+                false
+            } else {
+                val body = runCatching { response.bodyAsText() }.getOrDefault("")
+                body.contains("\"ok\":true")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val now = clock.nowMs()
+            val reason = redact(e.message)
+            val failureKey = "${redact(raw)}|$reason"
+            if (failureKey != lastHealthFailureKey || now - lastHealthFailureLogMs >= HEALTH_FAILURE_LOG_INTERVAL_MS) {
+                lastHealthFailureKey = failureKey
+                lastHealthFailureLogMs = now
+                Log.w(TAG, "health check failed for ${redact(raw)}: $reason")
+            }
             false
+        }
+        if (isOnline) {
+            lastHealthFailureKey = null
+            lastHealthFailureLogMs = 0L
         }
         val elapsed = clock.nowMs() - start
         return ProbeResult(isOnline = isOnline, latencyMs = if (isOnline) elapsed.coerceAtLeast(0L) else 0L)
@@ -651,9 +685,18 @@ object ListenTogether {
                 manager.registerDefaultNetworkCallback(
                     object : ConnectivityManager.NetworkCallback() {
                         override fun onAvailable(network: Network) {
-                            refreshServerHealth(showChecking = false)
+                            val wasOffline = !hasValidatedInternet
+                            hasValidatedInternet = true
+                            val now = clock.nowMs()
+                            val shouldProbe = (isScreenActive || _state.value.inParty || wasOffline) &&
+                                (now - lastNetworkHealthTriggerMs >= MIN_NETWORK_HEALTH_TRIGGER_MS)
+                            if (shouldProbe) {
+                                lastNetworkHealthTriggerMs = now
+                                refreshServerHealth(showChecking = false)
+                            }
                         }
                         override fun onLost(network: Network) {
+                            hasValidatedInternet = false
                             _serverConnectionState.value = ServerConnectionState.Offline
                             _serverStatus.value = ServerStatus(Health.OFFLINE)
                         }
@@ -661,8 +704,19 @@ object ListenTogether {
                             network: Network,
                             capabilities: NetworkCapabilities,
                         ) {
-                            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                                refreshServerHealth(showChecking = false)
+                            // Android fires onCapabilitiesChanged on every RSSI/bandwidth update.
+                            // Only probe when connectivity transitions from unavailable -> validated.
+                            val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                            if (validated && !hasValidatedInternet) {
+                                hasValidatedInternet = true
+                                val now = clock.nowMs()
+                                if (now - lastNetworkHealthTriggerMs >= MIN_NETWORK_HEALTH_TRIGGER_MS) {
+                                    lastNetworkHealthTriggerMs = now
+                                    refreshServerHealth(showChecking = false)
+                                }
+                            } else if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                                hasValidatedInternet = false
                             }
                         }
                     }
@@ -1666,4 +1720,6 @@ object ListenTogether {
     private const val PING_INTERVAL_MS = 15_000L
     private const val REPORT_INTERVAL_MS = 10_000L
     private const val HEALTH_TIMEOUT_MS = 45_000L
+    private const val MIN_NETWORK_HEALTH_TRIGGER_MS = 15_000L
+    private const val HEALTH_FAILURE_LOG_INTERVAL_MS = 5 * 60_000L
 }

@@ -5,17 +5,35 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <!-- Encrypted and plaintext credential stores (device Keystore bound) -->
         <exclude domain="sharedpref" path="vibemusic_auth.xml" />
         <exclude domain="sharedpref" path="vibemusic_auth_plain.xml" />
         <exclude domain="sharedpref" path="vibemusic_sources.xml" />
         <exclude domain="sharedpref" path="vibemusic_sources_plain.xml" />
-        <exclude domain="no_backup" path="vibe_install_launch_state.json" />
+        <exclude domain="sharedpref" path="vibe_sources.xml" />
+        <exclude domain="sharedpref" path="vibe_sources_plain.xml" />
+        <exclude domain="sharedpref" path="vibe_spotify_token_cache.xml" />
+        <!-- Device-bound runtime, cache, widget, and permission prompt state -->
+        <exclude domain="sharedpref" path="audio_cache_state.xml" />
+        <exclude domain="sharedpref" path="presence.xml" />
+        <exclude domain="sharedpref" path="vibe_battery_opt_prefs.xml" />
+        <exclude domain="sharedpref" path="innertubex_player_config.xml" />
+        <exclude domain="sharedpref" path="vibemusic_widget.xml" />
+        <exclude domain="root" path="no_backup/vibe_install_launch_state.json" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="vibemusic_auth.xml" />
         <exclude domain="sharedpref" path="vibemusic_auth_plain.xml" />
         <exclude domain="sharedpref" path="vibemusic_sources.xml" />
         <exclude domain="sharedpref" path="vibemusic_sources_plain.xml" />
-        <exclude domain="no_backup" path="vibe_install_launch_state.json" />
+        <exclude domain="sharedpref" path="vibe_sources.xml" />
+        <exclude domain="sharedpref" path="vibe_sources_plain.xml" />
+        <exclude domain="sharedpref" path="vibe_spotify_token_cache.xml" />
+        <exclude domain="sharedpref" path="audio_cache_state.xml" />
+        <exclude domain="sharedpref" path="presence.xml" />
+        <exclude domain="sharedpref" path="vibe_battery_opt_prefs.xml" />
+        <exclude domain="sharedpref" path="innertubex_player_config.xml" />
+        <exclude domain="sharedpref" path="vibemusic_widget.xml" />
+        <exclude domain="root" path="no_backup/vibe_install_launch_state.json" />
     </device-transfer>
 </data-extraction-rules>

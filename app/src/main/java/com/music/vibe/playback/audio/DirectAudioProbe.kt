@@ -40,12 +40,14 @@ object DirectAudioProbe {
         val isDirectSupported: Boolean,
         val isOffloadSupported: Boolean,
         val supportsFloat: Boolean,
+        val supportsPcm32: Boolean = false,
         val supportsPcm24: Boolean,
         val supportsPcm16: Boolean,
         val isBitPerfectMixerSupported: Boolean = false,
         val isBitPerfectMixerActive: Boolean = false,
         val bitPerfectEncoding: Int? = null,
         val bitPerfectSampleRateHz: Int? = null,
+        val bitPerfectChannelMask: Int? = null,
         val directProfiles: List<DirectProfileInfo> = emptyList(),
         val description: String,
     ) {
@@ -54,6 +56,7 @@ object DirectAudioProbe {
                 isDirectSupported = false,
                 isOffloadSupported = false,
                 supportsFloat = false,
+                supportsPcm32 = false,
                 supportsPcm24 = false,
                 supportsPcm16 = false,
                 isBitPerfectMixerSupported = false,
@@ -70,10 +73,16 @@ object DirectAudioProbe {
     )
 
     private val mediaAudioAttributes: AudioAttributes by lazy {
-        AudioAttributes.Builder()
+        val builder = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+            builder.setSpatializationBehavior(AudioAttributes.SPATIALIZATION_BEHAVIOR_NEVER)
+        }
+        builder.build()
     }
 
     @Volatile
@@ -89,6 +98,7 @@ object DirectAudioProbe {
         channelCount: Int,
         activeDevice: AudioDeviceInfo? = null,
         applyBitPerfectMixerIfSupported: Boolean = false,
+        desiredEncoding: Int? = null,
     ): DirectSupport {
         if (audioManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return DirectSupport.NONE
@@ -101,10 +111,62 @@ object DirectAudioProbe {
                 channelCount = channelCount,
                 activeDevice = activeDevice,
                 applyBitPerfectMixer = applyBitPerfectMixerIfSupported,
+                desiredEncoding = desiredEncoding,
             )
         } catch (_: Throwable) {
             DirectSupport.NONE
         }
+    }
+
+    /**
+     * Configures Android 14+ `MIXER_BEHAVIOR_BIT_PERFECT` for the **exact** `(sampleRateHz,
+     * channelCount, encoding)` that the output `AudioTrack` will open with.
+     *
+     * Per Android's bit-perfect mixer contract, `AudioTrack` only bypasses AudioFlinger when its
+     * `AudioFormat` and `AudioAttributes` match the `AudioMixerAttributes` applied here identically.
+     */
+    fun applyBitPerfectMixerForExactFormat(
+        audioManager: AudioManager?,
+        activeDevice: AudioDeviceInfo?,
+        sampleRateHz: Int,
+        channelCount: Int,
+        encoding: Int,
+    ): Boolean {
+        if (audioManager == null ||
+            activeDevice == null ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            !isUsbAudioDevice(activeDevice)
+        ) {
+            return false
+        }
+        return runCatching {
+            val channelMask = channelMaskForCount(channelCount)
+            val result = probeAndConfigureBitPerfectApi34(
+                audioManager = audioManager,
+                usbDevice = activeDevice,
+                desiredSampleRateHz = sampleRateHz,
+                channelMask = channelMask,
+                desiredEncoding = encoding,
+                applyMixerAttributes = true,
+            )
+            result.active &&
+                result.encoding == encoding &&
+                result.sampleRateHz == sampleRateHz
+        }.getOrDefault(false)
+    }
+
+    private fun isUsbAudioDevice(device: AudioDeviceInfo): Boolean =
+        device.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            device.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            device.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+
+    private fun channelMaskForCount(channelCount: Int): Int = when (channelCount) {
+        1 -> AudioFormat.CHANNEL_OUT_MONO
+        2 -> AudioFormat.CHANNEL_OUT_STEREO
+        4 -> AudioFormat.CHANNEL_OUT_QUAD
+        6 -> AudioFormat.CHANNEL_OUT_5POINT1
+        8 -> AudioFormat.CHANNEL_OUT_7POINT1_SURROUND
+        else -> AudioFormat.CHANNEL_OUT_STEREO
     }
 
     /**
@@ -165,7 +227,9 @@ object DirectAudioProbe {
             AudioRouting.Kind.WIRED, AudioRouting.Kind.HDMI -> {
                 if (isDirectActive && (deviceRates.isEmpty() || deviceRates.contains(sourceSampleRateHz))) {
                     sourceSampleRateHz
-                } else if (deviceRates.isNotEmpty() && !deviceRates.contains(sourceSampleRateHz)) {
+                } else if (deviceRates.contains(sourceSampleRateHz)) {
+                    sourceSampleRateHz
+                } else if (deviceRates.isNotEmpty()) {
                     deviceRates.filter { it >= sourceSampleRateHz && it % sourceSampleRateHz == 0 }
                         .minOrNull()
                         ?: deviceRates.minByOrNull { kotlin.math.abs(it - sourceSampleRateHz) }
@@ -218,13 +282,9 @@ object DirectAudioProbe {
         channelCount: Int,
         activeDevice: AudioDeviceInfo?,
         applyBitPerfectMixer: Boolean,
+        desiredEncoding: Int?,
     ): DirectSupport {
-        val channelMask = if (channelCount == 1) {
-            AudioFormat.CHANNEL_OUT_MONO
-        } else {
-            AudioFormat.CHANNEL_OUT_STEREO
-        }
-
+        val channelMask = channelMaskForCount(channelCount)
         val attributes = mediaAudioAttributes
 
         // 1. Inspect all direct profiles for media attributes
@@ -243,7 +303,7 @@ object DirectAudioProbe {
         } catch (_: Throwable) {
         }
 
-        // 2. Query exact support for Float32, PCM24, and PCM16
+        // 2. Query exact direct playback support for Float32, PCM32, PCM24, and PCM16
         val floatFormat = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
             .setSampleRate(sampleRateHz)
@@ -251,6 +311,14 @@ object DirectAudioProbe {
             .build()
         val floatSupport = AudioManager.getDirectPlaybackSupport(floatFormat, attributes)
         var supportsFloatDirect = (floatSupport != AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED)
+
+        val pcm32Format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_32BIT)
+            .setSampleRate(sampleRateHz)
+            .setChannelMask(channelMask)
+            .build()
+        val pcm32Support = AudioManager.getDirectPlaybackSupport(pcm32Format, attributes)
+        var supportsPcm32Direct = (pcm32Support != AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED)
 
         val pcm24Format = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_24BIT_PACKED)
@@ -273,37 +341,38 @@ object DirectAudioProbe {
         var bitPerfectActive = false
         var bitPerfectEncoding: Int? = null
         var bitPerfectSampleRate: Int? = null
+        var bitPerfectChannelMask: Int? = null
 
-        val isUsbDevice = activeDevice?.type in setOf(
-            AudioDeviceInfo.TYPE_USB_DEVICE,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_ACCESSORY,
-        )
+        val isUsbDevice = activeDevice != null && isUsbAudioDevice(activeDevice)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && activeDevice != null && isUsbDevice) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && isUsbDevice) {
             val mixerProbe = probeAndConfigureBitPerfectApi34(
                 audioManager = audioManager,
                 usbDevice = activeDevice,
                 desiredSampleRateHz = sampleRateHz,
                 channelMask = channelMask,
+                desiredEncoding = desiredEncoding,
                 applyMixerAttributes = applyBitPerfectMixer,
             )
             bitPerfectSupported = mixerProbe.supported
             bitPerfectActive = mixerProbe.active
             bitPerfectEncoding = mixerProbe.encoding
             bitPerfectSampleRate = mixerProbe.sampleRateHz
+            bitPerfectChannelMask = mixerProbe.channelMask
 
             if (bitPerfectSupported) {
                 when (bitPerfectEncoding) {
                     AudioFormat.ENCODING_PCM_FLOAT -> supportsFloatDirect = true
-                    AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT -> supportsPcm24Direct = true
+                    AudioFormat.ENCODING_PCM_32BIT -> supportsPcm32Direct = true
+                    AudioFormat.ENCODING_PCM_24BIT_PACKED -> supportsPcm24Direct = true
                     AudioFormat.ENCODING_PCM_16BIT -> supportsPcm16Direct = true
                 }
             }
         }
 
-        val anyDirect = supportsFloatDirect || supportsPcm24Direct || supportsPcm16Direct || bitPerfectSupported
+        val anyDirect = supportsFloatDirect || supportsPcm32Direct || supportsPcm24Direct || supportsPcm16Direct || bitPerfectSupported
         val anyOffload = (floatSupport and AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED) != 0 ||
+            (pcm32Support and AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED) != 0 ||
             (pcm24Support and AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED) != 0 ||
             (pcm16Support and AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED) != 0
 
@@ -316,6 +385,7 @@ object DirectAudioProbe {
                 append("Direct PCM supported: ")
                 val formats = mutableListOf<String>()
                 if (supportsFloatDirect) formats.add("Float32")
+                if (supportsPcm32Direct) formats.add("32-bit")
                 if (supportsPcm24Direct) formats.add("24-bit")
                 if (supportsPcm16Direct) formats.add("16-bit")
                 append(formats.joinToString("/"))
@@ -329,12 +399,14 @@ object DirectAudioProbe {
             isDirectSupported = anyDirect,
             isOffloadSupported = anyOffload,
             supportsFloat = supportsFloatDirect,
+            supportsPcm32 = supportsPcm32Direct,
             supportsPcm24 = supportsPcm24Direct,
             supportsPcm16 = supportsPcm16Direct,
             isBitPerfectMixerSupported = bitPerfectSupported,
             isBitPerfectMixerActive = bitPerfectActive,
             bitPerfectEncoding = bitPerfectEncoding,
             bitPerfectSampleRateHz = bitPerfectSampleRate,
+            bitPerfectChannelMask = bitPerfectChannelMask,
             directProfiles = directProfilesList,
             description = description,
         )
@@ -345,6 +417,7 @@ object DirectAudioProbe {
         val active: Boolean = false,
         val encoding: Int? = null,
         val sampleRateHz: Int? = null,
+        val channelMask: Int? = null,
     )
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -353,6 +426,7 @@ object DirectAudioProbe {
         usbDevice: AudioDeviceInfo,
         desiredSampleRateHz: Int,
         channelMask: Int,
+        desiredEncoding: Int?,
         applyMixerAttributes: Boolean,
     ): BitPerfectMixerResult {
         return try {
@@ -365,16 +439,16 @@ object DirectAudioProbe {
             }
 
             // Pick the best matching bit-perfect AudioMixerAttributes:
-            // 1. Exact sample rate + exact channel mask + highest bit depth (Float32 > 32-bit > 24-bit > 16-bit)
-            // 2. Closest sample rate if exact sample rate isn't in mixer attributes
-            val selected = bitPerfectCandidates
-                .sortedWith(
-                    compareByDescending<AudioMixerAttributes> { it.format.sampleRate == desiredSampleRateHz }
-                        .thenByDescending { it.format.channelMask == channelMask }
-                        .thenByDescending { encodingPriority(it.format.encoding) }
-                        .thenBy { kotlin.math.abs(it.format.sampleRate - desiredSampleRateHz) },
-                )
-                .first()
+            // 1. Exact sample rate match
+            // 2. Exact channel mask match
+            // 3. Exact source encoding or lossless container widening before any lossy narrowing
+            // 4. Closest sample rate if exact sample rate isn't in mixer attributes
+            val selected = selectBestBitPerfectCandidate(
+                candidates = bitPerfectCandidates,
+                desiredSampleRateHz = desiredSampleRateHz,
+                channelMask = channelMask,
+                desiredEncoding = desiredEncoding,
+            )
 
             var isNowActive = false
             if (applyMixerAttributes) {
@@ -389,7 +463,7 @@ object DirectAudioProbe {
                     Log.i(
                         TAG,
                         "Activated Android 14+ MIXER_BEHAVIOR_BIT_PERFECT on ${usbDevice.productName}: " +
-                            "sr=${selected.format.sampleRate} enc=${selected.format.encoding}",
+                            "sr=${selected.format.sampleRate} enc=${selected.format.encoding} chMask=${selected.format.channelMask}",
                     )
                 }
             } else {
@@ -402,6 +476,7 @@ object DirectAudioProbe {
                 active = isNowActive,
                 encoding = selected.format.encoding,
                 sampleRateHz = selected.format.sampleRate.takeIf { it > 0 } ?: desiredSampleRateHz,
+                channelMask = selected.format.channelMask,
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Android 14+ bit-perfect mixer attribute query failed: ${t.message}")
@@ -409,10 +484,55 @@ object DirectAudioProbe {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    internal fun selectBestBitPerfectCandidate(
+        candidates: List<AudioMixerAttributes>,
+        desiredSampleRateHz: Int,
+        channelMask: Int,
+        desiredEncoding: Int?,
+    ): AudioMixerAttributes = candidates.sortedWith(
+        compareByDescending<AudioMixerAttributes> { it.format.sampleRate == desiredSampleRateHz }
+            .thenByDescending { it.format.channelMask == channelMask }
+            .thenByDescending { encodingMatchScore(it.format.encoding, desiredEncoding) }
+            .thenBy { kotlin.math.abs(it.format.sampleRate - desiredSampleRateHz) },
+    ).first()
+
+    internal fun encodingMatchScore(candidateEncoding: Int, desiredEncoding: Int?): Int {
+        if (desiredEncoding == null) return encodingPriority(candidateEncoding)
+        if (candidateEncoding == desiredEncoding) return 100
+        return when (desiredEncoding) {
+            AudioFormat.ENCODING_PCM_16BIT -> when (candidateEncoding) {
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> 90
+                AudioFormat.ENCODING_PCM_32BIT -> 85
+                AudioFormat.ENCODING_PCM_FLOAT -> 80
+                else -> encodingPriority(candidateEncoding)
+            }
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> when (candidateEncoding) {
+                AudioFormat.ENCODING_PCM_32BIT -> 90
+                AudioFormat.ENCODING_PCM_FLOAT -> 85
+                AudioFormat.ENCODING_PCM_16BIT -> 10
+                else -> encodingPriority(candidateEncoding)
+            }
+            AudioFormat.ENCODING_PCM_32BIT -> when (candidateEncoding) {
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> 60
+                AudioFormat.ENCODING_PCM_FLOAT -> 55
+                AudioFormat.ENCODING_PCM_16BIT -> 10
+                else -> encodingPriority(candidateEncoding)
+            }
+            AudioFormat.ENCODING_PCM_FLOAT -> when (candidateEncoding) {
+                AudioFormat.ENCODING_PCM_32BIT -> 85
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> 80
+                AudioFormat.ENCODING_PCM_16BIT -> 10
+                else -> encodingPriority(candidateEncoding)
+            }
+            else -> encodingPriority(candidateEncoding)
+        }
+    }
+
     private fun encodingPriority(encoding: Int): Int = when (encoding) {
-        AudioFormat.ENCODING_PCM_FLOAT -> 4
-        AudioFormat.ENCODING_PCM_32BIT -> 3
-        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 2
+        AudioFormat.ENCODING_PCM_32BIT -> 4
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+        AudioFormat.ENCODING_PCM_FLOAT -> 2
         AudioFormat.ENCODING_PCM_16BIT -> 1
         else -> 0
     }

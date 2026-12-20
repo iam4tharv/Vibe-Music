@@ -15,6 +15,7 @@ import com.music.vibe.data.model.LibraryState
 import com.music.vibe.data.model.LikeStatus
 import com.music.vibe.data.model.MoodGenre
 import com.music.vibe.data.model.MoodGenreSection
+import com.music.vibe.data.model.PlaybackSourceType
 import com.music.vibe.data.model.SearchResult
 import com.music.vibe.data.model.ShelfItem
 import com.music.vibe.data.model.Song
@@ -427,10 +428,19 @@ object InnertubeParser {
             thumbnailUrl = artistThumbnail(header),
             name = credit.artistName,
             description = parseDescription(response),
-            subscriberCountText = subscriberCount(header),
-            monthlyListenerCount = monthlyListeners(header),
+            subscriberCountText = subscriberCount(header, response),
+            monthlyListenerCount = monthlyListeners(header, response),
             subscription = subscription(header),
         )
+    }
+
+    /**
+     * Extracts `(monthlyListenerCount, subscriberCountText)` from any artist
+     * browse response (`WEB_REMIX` or `ANDROID_MUSIC`).
+     */
+    fun parseArtistHeaderStats(response: JsonObject): Pair<String?, String?> {
+        val header = response["header"]
+        return monthlyListeners(header, response) to subscriberCount(header, response)
     }
 
     /**
@@ -473,18 +483,64 @@ object InnertubeParser {
      * button itself carries the count under one of three different keys
      * across those shapes.
      */
-    private fun subscriberCount(header: JsonElement?): String? {
-        val immersive = header.o("musicImmersiveHeaderRenderer") ?: return null
-        val button2 = immersive.o("subscriptionButton2").o("subscribeButtonRenderer")
-        val button1 = immersive.o("subscriptionButton").o("subscribeButtonRenderer")
-        return button2.o("subscriberCountWithSubscribeText").firstRunText()
-            ?: button1.o("longSubscriberCountText").firstRunText()
-            ?: button1.o("shortSubscriberCountText").firstRunText()
+    private fun subscriberCount(header: JsonElement?, response: JsonElement? = null): String? {
+        val renderers = buildList {
+            header.o("musicImmersiveHeaderRenderer")?.let(::add)
+            header.o("musicVisualHeaderRenderer")?.let(::add)
+            if (isEmpty() && response != null) {
+                addAll(collectRenderers(response, "musicImmersiveHeaderRenderer"))
+                addAll(collectRenderers(response, "musicVisualHeaderRenderer"))
+            }
+        }
+        return renderers.firstNotNullOfOrNull { renderer ->
+            val button2 = renderer.o("subscriptionButton2").o("subscribeButtonRenderer")
+            val button1 = renderer.o("subscriptionButton").o("subscribeButtonRenderer")
+            button2.o("subscriberCountWithSubscribeText").textValue()
+                ?: button1.o("longSubscriberCountText").textValue()
+                ?: button1.o("shortSubscriberCountText").textValue()
+                ?: button1.o("subscriberCountText").textValue()
+        }
     }
 
-    /** "3.4M monthly listeners", off the same header as [subscriberCount]. */
-    private fun monthlyListeners(header: JsonElement?): String? =
-        header.o("musicImmersiveHeaderRenderer").o("monthlyListenerCount").firstRunText()
+    /**
+     * "3.4M monthly audience" / "3.4M monthly listeners" / "3.4M monthly views",
+     * read across `musicImmersiveHeaderRenderer`, `musicVisualHeaderRenderer`,
+     * and `musicDescriptionShelfRenderer` subheaders so both `WEB_REMIX` and
+     * `ANDROID_MUSIC` responses resolve reliably.
+     */
+    private fun monthlyListeners(header: JsonElement?, response: JsonElement? = null): String? {
+        val headerRenderers = buildList {
+            header.o("musicImmersiveHeaderRenderer")?.let(::add)
+            header.o("musicVisualHeaderRenderer")?.let(::add)
+            if (isEmpty() && response != null) {
+                addAll(collectRenderers(response, "musicImmersiveHeaderRenderer"))
+                addAll(collectRenderers(response, "musicVisualHeaderRenderer"))
+            }
+        }
+        // 1. Explicit `monthlyListenerCount` field (primary Innertube metric).
+        headerRenderers.firstNotNullOfOrNull { renderer ->
+            renderer.o("monthlyListenerCount").textValue()
+        }?.let { return it }
+
+        // 2. Subtitle / strapline on header when Innertube places monthly audience there.
+        headerRenderers.firstNotNullOfOrNull { renderer ->
+            listOf(
+                renderer.o("subtitle").textValue(),
+                renderer.o("straplineTextOne").textValue(),
+                renderer.o("secondSubtitle").textValue(),
+            ).firstOrNull { candidate ->
+                candidate != null && MONTHLY_STAT_WORD.containsMatchIn(candidate)
+            }
+        }?.let { return it }
+
+        // 3. Description shelf subheader when it carries a monthly audience/views stat.
+        if (response != null) {
+            collectRenderers(response, "musicDescriptionShelfRenderer").firstNotNullOfOrNull { shelf ->
+                shelf.o("subheader").textValue()?.takeIf { MONTHLY_STAT_WORD.containsMatchIn(it) }
+            }?.let { return it }
+        }
+        return null
+    }
 
     /**
      * The name the page bills itself under. A track credited to a trio hands
@@ -527,7 +583,7 @@ object InnertubeParser {
      * that carries a videoId. Layout-agnostic, so it survives the differences
      * between playlist, album, library and history pages.
      */
-    fun collectSongsDeep(root: JsonElement): List<Song> {
+    fun collectSongsDeep(root: JsonElement, show: String? = null): List<Song> {
         val out = LinkedHashMap<String, Song>()
         // A release's own rows are credited by its header, not one by one.
         val pageCredit = pageCredit(root)
@@ -538,6 +594,13 @@ object InnertubeParser {
                         parseResponsiveListItem(renderer as? JsonObject, pageCredit)
                             ?.let { out[it.videoId] = it }
                     }
+                    // A podcast page's episodes are a different renderer
+                    // altogether, and they don't name their own show — the
+                    // page header does, once. See [podcastShow].
+                    node["musicMultiRowListItemRenderer"]?.let { renderer ->
+                        parseMultiRowListItem(renderer as? JsonObject, show)
+                            ?.let { out[it.videoId] = it }
+                    }
                     node.values.forEach(::walk)
                 }
                 is JsonArray -> node.forEach(::walk)
@@ -546,6 +609,78 @@ object InnertubeParser {
         }
         walk(root)
         return out.values.toList()
+    }
+
+    /**
+     * The show a podcast page lists episodes for, off its own header — or null
+     * on a page that lists no episodes.
+     *
+     * A show names itself once, at the top of its first response. Its episode
+     * rows never repeat it and a continuation has no header at all, so
+     * whoever pages through a show carries this from the first page to
+     * [collectSongsDeep] on every page after.
+     */
+    fun podcastShow(root: JsonElement): String? {
+        if (collectRenderers(root, "musicMultiRowListItemRenderer").isEmpty()) return null
+        return parseBrowseHeader(root)?.title
+    }
+
+    /** One podcast episode row: a show's episode, credited to the show. */
+    private fun parseMultiRowListItem(renderer: JsonObject?, show: String?): Song? {
+        if (renderer == null) return null
+        val videoId = renderer.o("onTap").o("watchEndpoint").s("videoId")
+            ?: renderer.o("overlay")
+                .o("musicItemThumbnailOverlayRenderer").o("content")
+                .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
+                .o("watchEndpoint").s("videoId")
+            ?: return null
+        val title = renderer.o("title").runs()
+        if (title.isBlank()) return null
+        val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
+            .o("thumbnail").a("thumbnails")
+        val hasVideo = thumbnails.isNotSquare()
+        return Song(
+            videoId = videoId,
+            title = title,
+            artist = renderer.o("secondTitle").runs().takeIf { it.isNotBlank() }
+                ?: show
+                ?: "Unknown artist",
+            thumbnailUrl = thumbnails.best(),
+            durationText = episodeRuntime(
+                renderer.o("playbackProgress").o("musicPlaybackProgressRenderer")
+                    .o("durationText").runs(),
+            ),
+            isVideo = hasVideo,
+            isVideoOrigin = hasVideo,
+            isExplicit = false,
+            playbackSourceType = PlaybackSourceType.PODCASTS,
+        )
+    }
+
+    /**
+     * A podcast row's runtime, which arrives as words ("42 min") rather than
+     * as the digits a track row carries.
+     */
+    private fun episodeRuntime(text: String): String? {
+        if (text.isBlank()) return null
+        var seconds = 0L
+        EPISODE_RUNTIME.findAll(text).forEach { part ->
+            val count = part.groupValues[1].toLongOrNull() ?: return@forEach
+            seconds += when (part.groupValues[2].lowercase(Locale.ROOT).first()) {
+                'h' -> count * 3_600
+                'm' -> count * 60
+                else -> count
+            }
+        }
+        if (seconds == 0L) return null
+        val hours = seconds / 3_600
+        val minutes = seconds % 3_600 / 60
+        val secs = seconds % 60
+        return if (hours > 0) {
+            String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, secs)
+        } else {
+            String.format(Locale.ROOT, "%d:%02d", minutes, secs)
+        }
     }
 
     /** A playlist page's own tracks, the ones YouTube suggests adding, and the token for the rest. */
@@ -1482,6 +1617,9 @@ object InnertubeParser {
             }
         }
 
+    /** Words in a podcast row's runtime: "42 min", "1 hr 5 min". */
+    private val EPISODE_RUNTIME = Regex("(\\d+)\\s*(h|hr|m|min|s|sec)", RegexOption.IGNORE_CASE)
+
     private val DURATION = Regex("""\d+:\d{2}""")
     private val YEAR = Regex("""\d{4}""")
     /**
@@ -1514,6 +1652,10 @@ object InnertubeParser {
      */
     private val VIDEO_WORD = Regex("""\bvideos?\b""", RegexOption.IGNORE_CASE)
     private val PODCAST_WORD = Regex("""\bpodcasts?\b""", RegexOption.IGNORE_CASE)
+    private val MONTHLY_STAT_WORD = Regex(
+        """\d.*\b(monthly|month|audience|listeners?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
 }
 
 // ---- Tiny JSON navigation helpers (null-safe, never throw) ------------------
@@ -1542,6 +1684,10 @@ private fun JsonElement?.findString(key: String): String? = when (this) {
 
 private fun JsonElement?.runs(): String =
     this.a("runs")?.joinToString("") { it.s("text").orEmpty() }.orEmpty()
+
+/** Full text from either `runs` or `simpleText`, trimmed, or null when empty. */
+private fun JsonElement?.textValue(): String? =
+    runs().ifBlank { s("simpleText").orEmpty() }.trim().ifBlank { null }
 
 /** The first run's text alone — for a field that is a count or a label, never a sentence. */
 private fun JsonElement?.firstRunText(): String? =

@@ -23,12 +23,14 @@ import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import com.music.vibe.data.innertube.StreamResolver
 import com.music.vibe.data.model.ArtistRef
 import com.music.vibe.data.model.NOTIFICATION_ART_PX
 import com.music.vibe.data.model.PlaybackSourceType
 import com.music.vibe.data.model.QueueTier
 import com.music.vibe.data.model.Song
 import com.music.vibe.data.model.artworkAt
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import com.music.vibe.data.sources.SourceRegistry
 import com.music.vibe.data.sources.TrackMatcher
 import com.music.vibe.download.Downloads
@@ -292,7 +294,11 @@ fun rememberPlayerState(controller: MediaController?): PlayerState {
                 refreshCurrentQueueItem = events.contains(Player.EVENT_MEDIA_METADATA_CHANGED),
             )
             override fun onPlayerErrorChanged(error: androidx.media3.common.PlaybackException?) {
-                sync(error?.let { "Playback failed: ${it.errorCodeName}" })
+                val message = error?.let { err ->
+                    val mediaId = player.currentMediaItem?.mediaId
+                    mediaId?.let(StreamResolver::failureMessageFor) ?: "Playback failed: ${err.errorCodeName}"
+                }
+                sync(message)
             }
         }
         player.addListener(listener)
@@ -516,6 +522,7 @@ private fun Song.matchQuery(): String = buildString {
     // track keeps [isVideoOrigin] for AutoMix, but is intentionally audio here
     // so the normal source-quality upgrade path can improve it.
     if (isVideo) append("&m=1")
+    if (isPodcastOrAudiobook) append("&p=1")
 }
 
 fun Song.toMediaItem(): MediaItem {
@@ -547,7 +554,8 @@ fun Song.toMediaItem(): MediaItem {
     val offlineUri = localUri?.takeUnless(Downloads::isMissingLocalFile)
         ?: Downloads.verifiedSavedUri(videoId)
     val uriString = offlineUri ?: when {
-        videoId.startsWith("content://") || videoId.startsWith("file://") -> videoId
+        videoId.startsWith("content://") || videoId.startsWith("file://") ||
+            videoId.startsWith("http://") || videoId.startsWith("https://") -> videoId
         // Title, artist and runtime ride along in the URI because they are what
         // a cross-source match is made on, and the resolver runs on ExoPlayer's
         // loader thread with nothing but a DataSpec in hand — see
@@ -695,6 +703,8 @@ fun Song.hasYouTubeOriginal(): Boolean =
     videoId.isNotBlank() &&
         !videoId.startsWith("content://") &&
         !videoId.startsWith("file://") &&
+        !videoId.startsWith("http://") &&
+        !videoId.startsWith("https://") &&
         !isVideo &&
         SourceRegistry.parseTrackKey(videoId) == null
 
@@ -736,7 +746,11 @@ fun mediaIdIn(uri: Uri): String? = if (uri.authority == "source") {
  * starts. Built off the main thread and handed to the player back on it, which
  * is where Media3 requires the call to be made.
  */
-suspend fun MediaController.playSongs(songs: List<Song>, startIndex: Int) {
+suspend fun MediaController.playSongs(
+    songs: List<Song>,
+    startIndex: Int,
+    startPositionMs: Long = 0L,
+) {
     if (songs.isEmpty()) return
     // A queue started while shuffle is on goes in shuffled rather than being
     // played out of order — see [QueueShuffle]. The track the user picked still
@@ -750,7 +764,11 @@ suspend fun MediaController.playSongs(songs: List<Song>, startIndex: Int) {
         }
         queue.map { it.toMediaItem() }
     }
-    setMediaItems(items, queueStartIndex(startIndex, items.size, shuffled), 0L)
+    setMediaItems(
+        items,
+        queueStartIndex(startIndex, items.size, shuffled),
+        startPositionMs.coerceAtLeast(0L),
+    )
     prepare()
     play()
 }

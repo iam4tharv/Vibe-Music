@@ -133,6 +133,14 @@ class LoudnessProcessor {
                 abs(currentGain - 1f) < SETTLED && currentTrim >= 1f - SETTLED && reduction >= 1f - SETTLED)
         }
 
+    internal fun currentTargetGainSnapshot(): Float = targetGain()
+    internal val currentTargetTrimSnapshot: Float get() = trimTarget
+    internal fun consumeSnapFlag(): Boolean {
+        val wasSnap = snap
+        if (wasSnap) snap = false
+        return wasSnap
+    }
+
     fun process(block: AudioBlock) {
         val frames = block.frameCount
         val channels = channelCount

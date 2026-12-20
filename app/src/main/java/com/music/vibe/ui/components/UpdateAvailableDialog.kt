@@ -19,14 +19,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,15 +43,20 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -99,11 +107,30 @@ fun UpdateAvailableDialog(
     onOpenReleasePage: () -> Unit,
     modifier: Modifier = Modifier,
     visible: Boolean = true,
+    onOpenUrl: (String) -> Unit = { onOpenReleasePage() },
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val state by AppUpdateChecker.download.collectAsStateWithLifecycle()
     val glassSupported = isGlassSupported()
     val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+
+    var fetchedChangelog by remember { mutableStateOf<AppUpdateChecker.ReleaseChangelog?>(null) }
+    var showFullChangelog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(visible) {
+        if (!visible) {
+            showFullChangelog = false
+        }
+    }
+
+    LaunchedEffect(visible, version, notes) {
+        if (visible && version.isNotBlank() && notes.isNullOrBlank()) {
+            fetchedChangelog = AppUpdateChecker.fetchReleaseChangelog(version)
+        }
+    }
+
+    val resolvedNotes = notes?.takeIf { it.isNotBlank() } ?: fetchedChangelog?.markdownBody
+    val resolvedReleaseUrl = fetchedChangelog?.releaseUrl
 
     val innerGroupFill = if (isLightSurface) {
         Color.Black.copy(alpha = 0.05f)
@@ -116,7 +143,7 @@ fun UpdateAvailableDialog(
         Color.White.copy(alpha = 0.10f)
     }
 
-    if (visible) {
+    if (visible && !showFullChangelog) {
         BackHandler(onBack = onDismiss)
     }
 
@@ -158,8 +185,9 @@ fun UpdateAvailableDialog(
             if (version.isNotEmpty()) {
                 Column(
                     modifier = Modifier
-                        .padding(horizontal = 24.dp)
-                        .widthIn(max = 340.dp)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                        .widthIn(max = 380.dp)
                         .fillMaxWidth()
                         .clip(POPUP_CORNER_SHAPE)
                         .then(
@@ -217,28 +245,14 @@ fun UpdateAvailableDialog(
                             interactionSource = remember { MutableInteractionSource() },
                             onClick = {},
                         )
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                shape = CircleShape,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Upgrade,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
+                    ReleaseHeroBanner(
+                        versionLabel = version,
+                        isLightSurface = isLightSurface,
+                    )
 
                     Spacer(Modifier.height(14.dp))
 
@@ -310,7 +324,7 @@ fun UpdateAvailableDialog(
                         )
                     }
 
-                    if (!notes.isNullOrBlank()) {
+                    if (!resolvedNotes.isNullOrBlank()) {
                         Spacer(Modifier.height(16.dp))
                         Column(
                             modifier = Modifier
@@ -320,12 +334,34 @@ fun UpdateAvailableDialog(
                                 .border(0.5.dp, innerGroupBorder, GROUP_CORNER_SHAPE)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                         ) {
-                            Text(
-                                text = stringResource(R.string.whats_new),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.whats_new),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showFullChangelog = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("update_view_changelog_button"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.release_action_view_changelog),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(6.dp))
                             Box(
                                 modifier = Modifier
@@ -334,10 +370,26 @@ fun UpdateAvailableDialog(
                             ) {
                                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                                     RichText(style = RichTextStyle.Default) {
-                                        Markdown(notes)
+                                        Markdown(resolvedNotes)
                                     }
                                 }
                             }
+                        }
+                    } else if (version.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(
+                            onClick = { showFullChangelog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("update_view_changelog_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.release_action_view_changelog),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                         }
                     }
 
@@ -465,6 +517,16 @@ fun UpdateAvailableDialog(
                 }
             }
         }
+
+        ReleaseChangelogDialog(
+            visible = visible && showFullChangelog && version.isNotBlank(),
+            versionName = version,
+            initialNotes = resolvedNotes,
+            initialReleaseUrl = resolvedReleaseUrl,
+            hazeState = hazeState,
+            onDismiss = { showFullChangelog = false },
+            onOpenUrl = onOpenUrl,
+        )
     }
 }
 

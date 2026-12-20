@@ -69,17 +69,7 @@ object FirebaseAuthManager {
             }
         }
 
-        // Silent anonymous sign-in if no user session is present
-        if (auth.currentUser == null) {
-            scope.launch {
-                runCatching {
-                    auth.signInAnonymously().await()
-                    TrackLog.d(TAG, "Firebase silent anonymous sign-in succeeded: ${auth.currentUser?.uid}")
-                }.onFailure {
-                    TrackLog.w(TAG, "Firebase anonymous sign-in failed: ${it.message}")
-                }
-            }
-        } else {
+        if (auth.currentUser != null) {
             TrackLog.d(TAG, "Firebase user already signed in: ${auth.currentUser?.uid} (anonymous=${auth.currentUser?.isAnonymous})")
         }
     }
@@ -127,8 +117,5 @@ object FirebaseAuthManager {
     fun signOut() {
         val auth = FirebaseAuth.getInstance()
         auth.signOut()
-        scope.launch {
-            runCatching { auth.signInAnonymously().await() }
-        }
     }
 }

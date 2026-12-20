@@ -18,12 +18,11 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -168,7 +167,11 @@ class PoTokenWebView private constructor(
             "https://www.youtube.com/api/jnn/v1/Create",
             "[ \"$REQUEST_KEY\" ]",
         ) { responseBody ->
-            val parsedChallengeData = parseChallengeData(responseBody)
+            if (closed || isDead) return@makeBotguardServiceRequest
+            val parsedChallengeData = withContext(Dispatchers.Default) {
+                parseChallengeData(responseBody)
+            }
+            if (closed || isDead) return@makeBotguardServiceRequest
             webView.evaluateJavascript(
                 """try {
                     data = $parsedChallengeData
@@ -209,9 +212,13 @@ class PoTokenWebView private constructor(
             "https://www.youtube.com/api/jnn/v1/GenerateIT",
             "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]",
         ) { responseBody ->
+            if (closed || isDead) return@makeBotguardServiceRequest
             TrackLog.d(TAG, "GenerateIT response received")
             try {
-                val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(responseBody)
+                val (integrityToken, expirationTimeInSeconds) = withContext(Dispatchers.Default) {
+                    parseIntegrityTokenData(responseBody)
+                }
+                if (closed || isDead) return@makeBotguardServiceRequest
                 TrackLog.d(TAG, "Parsed integrity token; expires in $expirationTimeInSeconds sec")
 
                 // leave 10 minutes of margin just to be sure
@@ -268,17 +275,19 @@ class PoTokenWebView private constructor(
         // overwrite each other's continuation and orphan one caller into the timeout.
         val requestKey = "$identifier#${requestCounter.incrementAndGet()}"
         return try {
-            withTimeout(GENERATE_TIMEOUT_MS) {
+            val token = withTimeoutOrNull(GENERATE_TIMEOUT_MS) {
                 generatePoTokenInternal(identifier, requestKey)
             }
-        } catch (e: TimeoutCancellationException) {
-            // A renderer that never answers is wedged/dead (safety net for providers where
-            // onRenderProcessGone doesn't fire) — drop the pending continuation and fail fast;
-            // PoTokenGenerator's retry recreates the WebView from scratch.
+            if (token != null) return token
+            // Only our own GENERATE_TIMEOUT_MS elapsed (not an outer caller cancellation):
+            // a renderer that never answers is wedged/dead — mark dead and recreate next time.
             isDead = true
             popPoTokenContinuation(requestKey)
-            TrackLog.e(TAG, "PO-token generation timed out after ${GENERATE_TIMEOUT_MS}ms")
+            TrackLog.w(TAG, "PO-token generation timed out after ${GENERATE_TIMEOUT_MS}ms")
             throw PoTokenException("poToken generation timed out after ${GENERATE_TIMEOUT_MS}ms")
+        } catch (e: CancellationException) {
+            popPoTokenContinuation(requestKey)
+            throw e
         }
     }
 
@@ -368,7 +377,7 @@ class PoTokenWebView private constructor(
     private fun makeBotguardServiceRequest(
         url: String,
         data: String,
-        handleResponseBody: (String) -> Unit,
+        handleResponseBody: suspend (String) -> Unit,
     ) {
         scope.launch(exceptionHandler) {
             val requestBuilder = okhttp3.Request.Builder()
@@ -425,12 +434,14 @@ class PoTokenWebView private constructor(
     @MainThread
     private fun destroyWebView() {
         // After a render-process crash some WebView methods can throw — never let teardown crash.
+        // Avoid clearCache(true) (which wipes the process-wide WebView disk cache) and avoid
+        // starting a new loadUrl("about:blank") navigation immediately before destroy(), which
+        // can terminate an initializing renderer process with aw_browser_terminator code -1.
         runCatching {
-            webView.clearHistory()
-            webView.clearCache(true)
-
-            webView.loadUrl("about:blank")
-
+            webView.stopLoading()
+            webView.removeJavascriptInterface(JS_INTERFACE)
+            webView.webChromeClient = null
+            webView.webViewClient = WebViewClient()
             webView.onPause()
             webView.removeAllViews()
             webView.destroy()
@@ -446,29 +457,42 @@ class PoTokenWebView private constructor(
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
         private const val JS_INTERFACE = "PoTokenWebView"
 
-        // Init does network round-trips (botguard Create/GenerateIT) + JS execution; a WebView
-        // that hasn't finished after this long has a dead/wedged renderer or dead network.
-        private const val INIT_TIMEOUT_MS = 45_000L
+        // Init does cold WebView startup + BotGuard Create/GenerateIT + JS execution; give
+        // cold boots enough headroom without hanging indefinitely on a dead network/renderer.
+        private const val INIT_TIMEOUT_MS = 25_000L
 
         // A live renderer mints a poToken in well under a second.
-        private const val GENERATE_TIMEOUT_MS = 15_000L
+        private const val GENERATE_TIMEOUT_MS = 10_000L
 
         private val httpClient: OkHttpClient get() = Http.client
 
         suspend fun getNewPoTokenGenerator(context: Context): PoTokenWebView {
             var created: PoTokenWebView? = null
             try {
-                return withTimeout(INIT_TIMEOUT_MS) {
+                // Use withTimeoutOrNull so an OUTER coroutine timeout/cancellation propagates
+                // as CancellationException instead of being misclassified as our own timeout.
+                val minter = withTimeoutOrNull(INIT_TIMEOUT_MS) {
                     withContext(Dispatchers.Main) {
                         suspendCancellableCoroutine { cont ->
-                            val potWv = PoTokenWebView(context, cont)
+                            val potWv = try {
+                                PoTokenWebView(context, cont)
+                            } catch (t: Throwable) {
+                                cont.resumeWithException(
+                                    BadWebViewException("WebView creation failed: ${t.message ?: t::class.simpleName}"),
+                                )
+                                return@suspendCancellableCoroutine
+                            }
                             created = potWv
+                            cont.invokeOnCancellation {
+                                potWv.initResumed.set(true)
+                                potWv.close()
+                            }
                             potWv.loadHtmlAndObtainBotguard()
                         }
                     }
                 }
-            } catch (e: TimeoutCancellationException) {
-                TrackLog.e(TAG, "PoTokenWebView init timed out after ${INIT_TIMEOUT_MS}ms")
+                if (minter != null) return minter
+                TrackLog.w(TAG, "PoTokenWebView init timed out after ${INIT_TIMEOUT_MS}ms")
                 closeQuietly(created)
                 throw PoTokenException("PoTokenWebView init timed out after ${INIT_TIMEOUT_MS}ms")
             } catch (e: CancellationException) {

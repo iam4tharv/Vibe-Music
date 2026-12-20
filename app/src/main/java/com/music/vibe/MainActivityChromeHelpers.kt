@@ -200,8 +200,23 @@ internal object PlayerSheetShape : Shape {
         Outline.Rectangle(Rect(0f, -size.height, size.width, size.height))
 }
 
+internal fun audiobookSong(
+    book: com.music.vibe.data.audiobook.Audiobook,
+    chapter: com.music.vibe.data.audiobook.AudiobookChapter,
+): com.music.vibe.data.model.Song = com.music.vibe.data.model.Song(
+    videoId = chapter.audioUrl,
+    title = chapter.title,
+    artist = book.title,
+    thumbnailUrl = chapter.coverUrl ?: book.coverUrl,
+    durationText = chapter.seconds?.let { com.music.vibe.ui.screens.formatRuntime(it) },
+    playbackSource = book.title,
+    playbackSourceType = com.music.vibe.data.model.PlaybackSourceType.PODCASTS,
+    playbackSourceId = "audiobook:${book.id}",
+)
+
 internal const val TAB_HOME = 0
-internal const val TAB_EXPLORE = 1
+internal const val TAB_PODCASTS = 1
+internal const val TAB_EXPLORE = TAB_PODCASTS
 internal const val TAB_LIBRARY = 2
 internal const val TAB_SEARCH = 3
 internal const val TAB_KEY = "tab:"

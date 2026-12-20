@@ -108,10 +108,7 @@ fun TopFadeBlur(
      */
     scrimColor: Color,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    // The bar fills itself solid instead when blur is reduced, so this has
-    // nothing left to do.
-    if (reduceDynamicBlur) return
+    if (shouldUsePerformanceTranslucentSurface()) return
 
     val height = topBarHeight() + FADE_RUN
     Box(
@@ -136,15 +133,8 @@ fun TopFadeBlur(
                 // the artwork: the exact artefact this was added to remove.
                 style = HazeMaterials.ultraThin(pageColor),
             ) {
-                // Sampled at a third, and upscaled back. This strip is
-                // 1080x501 on a 1080p phone and was the single most expensive
-                // thing drawn on a feed: a full-resolution progressive blur,
-                // re-run every frame of every scroll, measured at ~5ms of GPU
-                // time per frame against a 8.3ms budget at 120Hz. A blur is
-                // low-frequency by definition — a third of the pixels carries
-                // the same result once the ramp has been applied, and it is
-                // the same trade the liquid glass surfaces already make.
-                inputScale = HazeInputScale.Fixed(0.33f)
+                // Sampled at a quarter, and upscaled back.
+                inputScale = HazeInputScale.Fixed(0.25f)
                 // This is intentionally the progressive Haze effect used by the
                 // original top treatment. The mask-based optimization changes
                 // the visual result on device and loses the soft blur shown in
@@ -199,9 +189,8 @@ fun TopBarBlur(
     hazeState: HazeState,
     modifier: Modifier = Modifier,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    // FrostedTopBar supplies the solid surface when dynamic blur is reduced.
-    if (reduceDynamicBlur) return
+    // FrostedTopBar supplies the solid translucent surface when dynamic blur is reduced or Performance Mode is on.
+    if (shouldUsePerformanceTranslucentSurface()) return
 
     Box(
         modifier = modifier
