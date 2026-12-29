@@ -3,6 +3,7 @@ package com.music.vibe.data.stats
 import com.music.vibe.data.YtMusicRepository
 import com.music.vibe.data.model.Song
 import com.music.vibe.data.model.durationMillis
+import com.music.vibe.data.model.isPodcastOrAudiobook
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,6 +59,10 @@ object ListeningRecorder {
      */
     @Synchronized
     fun onSample(song: Song, durationMs: Long) {
+        if (!shouldRecordInReplay(song)) {
+            if (currentId != null) onStopped()
+            return
+        }
         val now = System.currentTimeMillis()
         if (song.videoId != currentId) {
             // A new track anchors the clock and contributes nothing yet — see
@@ -105,6 +110,8 @@ object ListeningRecorder {
         samplesSinceFlush = 0
         ListeningStats.flush()
     }
+
+    internal fun shouldRecordInReplay(song: Song): Boolean = !song.isPodcastOrAudiobook
 
     // ── Filling in what the queue didn't carry ──────────────────────────────
 

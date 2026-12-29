@@ -64,8 +64,6 @@ import com.music.vibe.ui.components.thumbnailBorder
 import com.music.vibe.ui.haptics.Haptic
 import com.music.vibe.ui.haptics.rememberHaptics
 import com.music.vibe.ui.player.PlayerDock
-import com.music.vibe.ui.theme.NeonGlassTokens
-import com.music.vibe.ui.theme.SongNeonColors
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
@@ -320,7 +318,6 @@ fun MiniPlayer(
     /** Dragging the bar up into the player. */
     pull: MiniPlayerPull? = null,
     modifier: Modifier = Modifier,
-    neon: SongNeonColors = NeonGlassTokens.DefaultSongNeonColors,
 ) {
     val performanceTranslucent = shouldUsePerformanceTranslucentSurface()
     val haptics = rememberHaptics()
@@ -329,20 +326,18 @@ fun MiniPlayer(
     val artShape = remember { RoundedCornerShape(ART_CORNER) }
     val glassOverlayTint = remember(isDark) {
         if (isDark) {
-            Color(0xFF171620).copy(alpha = 0.68f)
+            Color(0xFF161616).copy(alpha = 0.68f)
         } else {
-            Color(0xFFF3F3FA).copy(alpha = 0.72f)
+            Color(0xFFF6F6F6).copy(alpha = 0.72f)
         }
     }
     val translucentFallbackTint = remember(isDark) {
         if (isDark) {
-            Color(0xFF171620).copy(alpha = 0.90f)
+            Color(0xFF161616).copy(alpha = 0.90f)
         } else {
-            Color(0xFFF3F3FA).copy(alpha = 0.92f)
+            Color(0xFFF6F6F6).copy(alpha = 0.92f)
         }
     }
-    val sheenBrush = neon.sheenBrush(isDark = isDark, intensity = 0.95f)
-    val borderBrush = neon.borderBrush(isDark = isDark, intensity = 1.15f)
 
     Box(
         modifier = modifier
@@ -374,8 +369,7 @@ fun MiniPlayer(
                         .background(glassOverlayTint, shape)
                 },
             )
-            .background(sheenBrush, shape)
-            .border(0.95.dp, borderBrush, shape)
+            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
             // Deliberately silent: the whole bar is the target, so it catches
             // stray taps meant for the page behind it, and the sheet rising is
             // its own confirmation. The glyphs on it still buzz.
@@ -434,7 +428,7 @@ fun MiniPlayer(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
-                        tint = if (isPlaying) neon.primary else MaterialTheme.colorScheme.onBackground,
+                        tint = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.size(GLYPH_SIZE),
                     )
                 }

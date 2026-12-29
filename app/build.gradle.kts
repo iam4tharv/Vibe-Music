@@ -10,6 +10,7 @@ plugins {
 
 if (file("google-services.json").exists()) {
   apply(plugin = "com.google.gms.google-services")
+  apply(plugin = "com.google.firebase.crashlytics")
 }
 
 android {
@@ -223,9 +224,9 @@ dependencies {
   implementation(project(":sharedUi"))
 
   // Compose
-  val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+  val composeBom = platform("androidx.compose:compose-bom:2025.12.01")
   implementation(composeBom)
-  implementation("androidx.compose.foundation:foundation:1.10.0")
+  implementation("androidx.compose.foundation:foundation")
   implementation("androidx.compose.ui:ui")
   implementation("androidx.compose.ui:ui-graphics")
   implementation("androidx.compose.ui:ui-tooling-preview")
@@ -307,6 +308,7 @@ dependencies {
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.auth)
   implementation(libs.firebase.analytics)
+  implementation(libs.firebase.crashlytics)
   implementation(libs.firebase.messaging)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)

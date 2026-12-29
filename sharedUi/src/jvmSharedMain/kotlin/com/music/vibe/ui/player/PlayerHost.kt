@@ -227,11 +227,22 @@ data class AudioOutputDevice(
     val isActive: Boolean = false,
 )
 
+enum class BitPerfectBadgeTier {
+    OFF,
+    VERIFIED,
+    OS_FALLBACK,
+    MISMATCH,
+}
+
 data class OutputFormatUi(
     /** "24-bit PCM · 48 kHz" — whichever parts are known. */
     val summary: String = "",
     /** Whether the negotiated output could carry more than 16-bit / 48 kHz. */
     val carriesHiRes: Boolean = false,
+    /** Live signal-path verdict tier for Bit-Perfect mode. */
+    val badgeTier: BitPerfectBadgeTier = BitPerfectBadgeTier.OFF,
+    /** Concise human-readable verdict badge label (empty when OFF). */
+    val badgeLabel: String = "",
 )
 
 data class PartyUi(

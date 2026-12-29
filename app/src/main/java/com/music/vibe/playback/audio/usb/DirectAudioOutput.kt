@@ -12,6 +12,7 @@ package com.music.vibe.playback.audio.usb
 
 import android.content.Context
 import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
@@ -23,51 +24,45 @@ import java.nio.ByteBuffer
 /**
  * Isolated abstraction for direct USB hardware audio streaming.
  *
- * Designed to bypass system audio mixers when an authorized, compatible USB Audio Class (UAC 1.0 / 2.0)
- * DAC is active. When direct streaming is inactive, unavailable, or unpermitted, Vibe Music
- * cleanly falls back to [com.music.vibe.playback.audio.PrecisionAudioSink] and AudioTrack.
+ * Supports both true native Linux `usbdevfs` UAC 1.0/2.0 isochronous DAC streaming (via
+ * [NativeUsbIsoDriver]) and bulk-endpoint USB audio devices. When direct streaming is inactive,
+ * unavailable, or unpermitted, Vibe Music cleanly falls back to
+ * [com.music.vibe.playback.audio.PrecisionAudioSink] and AudioTrack/AAudio.
  */
 interface DirectAudioOutput {
 
     /** Whether direct hardware streaming is active and ready to accept audio frames. */
     val isActive: Boolean
 
+    /** True when the active stream uses the native UAC isochronous driver. */
+    val isIsochronousActive: Boolean get() = false
+
+    /** Exact PCM encoding accepted by the active USB alternate setting, when known. */
+    val activeEncoding: PcmEncoding? get() = null
+
     /** Current hardware probe diagnosis. */
     val probeResult: DirectUsbProbeResult
 
-    /**
-     * Attempts to configure the direct USB output stream for the given audio format.
-     *
-     * @return true if direct stream was successfully opened, false if fallback is required.
-     */
     fun configure(
         sampleRate: Int,
         channelCount: Int,
         encoding: PcmEncoding,
     ): Boolean
 
-    /**
-     * Writes processed PCM samples directly to the USB endpoint.
-     *
-     * @param buffer Direct [ByteBuffer] containing audio frames.
-     * @return Number of bytes accepted by the hardware endpoint, or -1 on error.
-     */
     fun write(buffer: ByteBuffer): Int
 
-    /** Flushes any buffered packets in the direct USB pipeline. */
     fun flush()
 
-    /** Releases the USB interface and device connection. */
     fun release()
 }
 
 /**
- * Custom userspace USB Audio Class (UAC 1.0 / UAC 2.0) driver implementation.
+ * Userspace USB Audio Class (UAC 1.0 / UAC 2.0) driver.
  *
- * Claims the USB AudioStreaming interface directly via [UsbManager.openDevice] and
- * [UsbDeviceConnection.claimInterface] (`force = true` to detach the kernel `snd-usb-audio` driver
- * when permitted), configures the UAC sample frequency via USB control transfer, and writes
- * packetized PCM frames to the USB OUT endpoint.
+ * Priority:
+ * 1. Native Linux `usbdevfs` isochronous URB streaming ([NativeUsbIsoDriver]) using the exact
+ *    parsed UAC alternate setting, Clock Source ID, and async feedback endpoint.
+ * 2. Userspace bulk endpoint transfer for non-isochronous USB audio accessories.
  */
 class DefaultDirectAudioOutput(
     private val context: Context? = null,
@@ -83,6 +78,14 @@ class DefaultDirectAudioOutput(
     override var isActive: Boolean = false
         private set
 
+    @Volatile
+    override var isIsochronousActive: Boolean = false
+        private set
+
+    @Volatile
+    override var activeEncoding: PcmEncoding? = null
+        private set
+
     @Synchronized
     override fun configure(sampleRate: Int, channelCount: Int, encoding: PcmEncoding): Boolean {
         val ctx = context ?: return false
@@ -96,10 +99,85 @@ class DefaultDirectAudioOutput(
             return false
         }
 
-        // Only claim the interface when the device exposes a bulk OUT streaming endpoint that
-        // Android's UsbDeviceConnection.bulkTransfer() can actually feed. Standard UAC isochronous
-        // DACs require kernel snd-usb-audio URB scheduling (used by Android 14+ Bit-Perfect Mixer
-        // and Direct AudioTrack), so detaching the kernel driver for an isoc endpoint breaks audio.
+        val conn = runCatching { usbManager.openDevice(device) }.getOrNull() ?: return false
+
+        // 1. Try native Linux usbdevfs UAC 1.0/2.0 isochronous engine first.
+        if (NativeUsbIsoDriver.isLoaded && tryOpenIsochronous(conn, device, sampleRate, channelCount, encoding)) {
+            connection = conn
+            isActive = true
+            isIsochronousActive = true
+            activeEncoding = encoding
+            probeResult = probeResult.copy(isInterfaceClaimed = true)
+            Log.i(TAG, "Opened native USB isochronous driver for ${device.productName} @ $sampleRate Hz ($encoding)")
+            return true
+        }
+
+        // 2. Fallback: bulk OUT endpoint for non-isochronous USB audio devices.
+        if (tryOpenBulk(conn, device, sampleRate)) {
+            connection = conn
+            isActive = true
+            isIsochronousActive = false
+            activeEncoding = encoding
+            probeResult = probeResult.copy(isInterfaceClaimed = true)
+            Log.i(TAG, "Opened bulk USB Audio driver for ${device.productName} @ $sampleRate Hz")
+            return true
+        }
+
+        runCatching { conn.close() }
+        return false
+    }
+
+    private fun tryOpenIsochronous(
+        conn: UsbDeviceConnection,
+        device: UsbDevice,
+        sampleRate: Int,
+        channelCount: Int,
+        encoding: PcmEncoding,
+    ): Boolean {
+        val raw = runCatching { conn.rawDescriptors }.getOrNull() ?: return false
+        val alts = UacDescriptorParser.parse(raw)
+        if (alts.isEmpty()) return false
+
+        val bytesPerSample = when (encoding) {
+            PcmEncoding.PCM_16BIT -> 2
+            PcmEncoding.PCM_24BIT_PACKED -> 3
+            PcmEncoding.PCM_32BIT, PcmEncoding.PCM_FLOAT -> 4
+        }
+        val selected = UacDescriptorParser.selectBestAltSetting(
+            alts = alts,
+            sampleRateHz = sampleRate,
+            channelCount = channelCount,
+            bytesPerSample = bytesPerSample,
+        ) ?: return false
+
+        // Only open exact-width matching alt settings here; widening happens cleanly upstream.
+        if (selected.subslotBytes != bytesPerSample) return false
+
+        val isHighSpeed = selected.uacVersion >= 2 || selected.outMaxPacketSize > 1023 ||
+            selected.outInterval <= 4
+        return NativeUsbIsoDriver.open(
+            fd = conn.fileDescriptor,
+            controlInterfaceNumber = selected.controlInterfaceNumber,
+            streamingInterfaceNumber = selected.streamingInterfaceNumber,
+            altSetting = selected.altSetting,
+            outEndpointAddress = selected.outEndpointAddress,
+            feedbackEndpointAddress = selected.feedbackEndpointAddress,
+            maxPacketSize = selected.outMaxPacketSize,
+            interval = selected.outInterval,
+            uacVersion = selected.uacVersion,
+            clockSourceId = selected.clockSourceId,
+            sampleRateHz = sampleRate,
+            channelCount = channelCount,
+            bytesPerSample = bytesPerSample,
+            isHighSpeed = isHighSpeed,
+        )
+    }
+
+    private fun tryOpenBulk(
+        conn: UsbDeviceConnection,
+        device: UsbDevice,
+        sampleRate: Int,
+    ): Boolean {
         var bestIface: UsbInterface? = null
         var bestEndpoint: UsbEndpoint? = null
         for (i in 0 until device.interfaceCount) {
@@ -117,21 +195,14 @@ class DefaultDirectAudioOutput(
                 }
             }
         }
-
         val targetIface = bestIface ?: return false
         val targetEndpoint = bestEndpoint ?: return false
 
-        val conn = runCatching { usbManager.openDevice(device) }.getOrNull() ?: return false
         val claimed = runCatching { conn.claimInterface(targetIface, true) }.getOrDefault(false)
-        if (!claimed) {
-            runCatching { conn.close() }
-            return false
-        }
+        if (!claimed) return false
 
         runCatching { conn.setInterface(targetIface) }
 
-        // Configure UAC 1.0 endpoint sample rate via class-specific SET_CUR (0x01) request
-        // to endpoint address (bmRequestType = 0x22, bRequest = 0x01, wValue = 0x0100SamplingFreq)
         val rateBytes = byteArrayOf(
             (sampleRate and 0xFF).toByte(),
             ((sampleRate shr 8) and 0xFF).toByte(),
@@ -139,9 +210,9 @@ class DefaultDirectAudioOutput(
         )
         runCatching {
             conn.controlTransfer(
-                0x22, // Host-to-device | Class | Endpoint
-                0x01, // SET_CUR
-                0x0100, // Sampling Frequency Control
+                0x22,
+                0x01,
+                0x0100,
                 targetEndpoint.address,
                 rateBytes,
                 rateBytes.size,
@@ -149,21 +220,21 @@ class DefaultDirectAudioOutput(
             )
         }
 
-        connection = conn
         claimedInterface = targetIface
         outEndpoint = targetEndpoint
-        isActive = true
-        probeResult = probeResult.copy(isInterfaceClaimed = true)
-        Log.i(TAG, "Opened custom USB Audio driver for ${device.productName} @ $sampleRate Hz")
         return true
     }
 
     @Synchronized
     override fun write(buffer: ByteBuffer): Int {
+        if (!isActive) return -1
+        if (isIsochronousActive) {
+            val written = NativeUsbIsoDriver.writeDirectBuffer(buffer)
+            return if (written < 0) -1 else written
+        }
+
         val conn = connection ?: return -1
         val ep = outEndpoint ?: return -1
-        if (!isActive) return -1
-
         val remaining = buffer.remaining()
         if (remaining <= 0) return 0
 
@@ -173,14 +244,12 @@ class DefaultDirectAudioOutput(
         val pos = buffer.position()
         buffer.get(transferScratch, 0, remaining)
 
-        // Packetize writes in maxPacketSize chunks
         val packetSize = ep.maxPacketSize.coerceAtLeast(192)
         var offset = 0
         while (offset < remaining) {
             val chunk = minOf(packetSize, remaining - offset)
             val written = conn.bulkTransfer(ep, transferScratch, offset, chunk, 50)
             if (written < 0) {
-                // Endpoint requires kernel isochronous URB scheduling; rewind and signal fallback
                 buffer.position(pos + offset)
                 return if (offset > 0) offset else -1
             }
@@ -191,12 +260,20 @@ class DefaultDirectAudioOutput(
 
     @Synchronized
     override fun flush() {
-        // Stateless packet queue; nothing to flush in userspace buffer
+        if (isIsochronousActive) {
+            NativeUsbIsoDriver.flush()
+        }
     }
 
     @Synchronized
     override fun release() {
+        val wasIso = isIsochronousActive
         isActive = false
+        isIsochronousActive = false
+        activeEncoding = null
+        if (wasIso) {
+            NativeUsbIsoDriver.close()
+        }
         val conn = connection
         val iface = claimedInterface
         connection = null

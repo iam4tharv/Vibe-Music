@@ -958,6 +958,70 @@ object YtMusicRepository {
         }
 
     /**
+     * YouTube Music's live Podcasts landing feed (`FEmusic_home` `"Podcasts"` chip
+     * when present, otherwise `FEmusic_podcasts`), returning shelves, topic chips,
+     * and continuation token.
+     */
+    suspend fun podcastFeed(): Result<com.music.vibe.data.model.PodcastFeedPage> = call("podcastFeed") {
+        val home = runCatching { Innertube.browse("FEmusic_home") }.getOrNull()
+        val podcastChip = home?.let(InnertubeParser::parseHomePodcastChip)
+        val candidateResponse = if (podcastChip != null) {
+            runCatching { Innertube.browse(podcastChip.browseId, podcastChip.params) }.getOrNull()
+        } else {
+            runCatching { Innertube.browse("FEmusic_podcasts") }.getOrNull()
+                ?: runCatching { Innertube.browse("FEmusic_non_music_audio_list") }.getOrNull()
+        }
+        val parsed = candidateResponse?.let(InnertubeParser::parsePodcastHome)
+        com.music.vibe.data.model.PodcastFeedPage(
+            shelves = parsed?.shelves.orEmpty().let { shelves ->
+                shelves.mapNotNull { shelf ->
+                    val filtered = withoutYoutubeEpisodesForLater(shelf.items)
+                    if (filtered.isEmpty()) null else shelf.copy(items = filtered)
+                }
+            },
+            chips = parsed?.chips.orEmpty(),
+            continuation = parsed?.continuation,
+        )
+    }
+
+    suspend fun podcastChipShelves(chip: HomeChip): Result<List<HomeShelf>> = call("podcastChip:${chip.title}") {
+        val response = Innertube.browse(chip.browseId, chip.params)
+        InnertubeParser.parsePodcastHome(response).shelves.mapNotNull { shelf ->
+            val filtered = withoutYoutubeEpisodesForLater(shelf.items)
+            if (filtered.isEmpty()) null else shelf.copy(items = filtered)
+        }
+    }
+
+    suspend fun morePodcastHome(token: String): Result<com.music.vibe.data.model.PodcastFeedPage> = call("podcastFeed:more") {
+        val response = Innertube.browseContinuation(token)
+        com.music.vibe.data.model.PodcastFeedPage(
+            shelves = InnertubeParser.parsePodcastContinuation(response).mapNotNull { shelf ->
+                val filtered = withoutYoutubeEpisodesForLater(shelf.items)
+                if (filtered.isEmpty()) null else shelf.copy(items = filtered)
+            },
+            continuation = InnertubeParser.continuationToken(response),
+        )
+    }
+
+    /**
+     * Searches YouTube Music Podcasts (shows & episodes). Falls back gracefully
+     * when Innertube returns no podcast-specific rows.
+     */
+    suspend fun searchPodcasts(query: String): Result<List<ShelfItem>> = call("searchPodcasts:$query") {
+        // Innertube Podcasts search params ("EgWKAQJQAWoQEAMQBBAJEAoQBRAREBAQFQ==" on WEB_REMIX)
+        // plus unfiltered query fallback for episode/show hits.
+        val scoped = runCatching {
+            Innertube.search(query, "EgWKAQJQAWoQEAMQBBAJEAoQBRAREBAQFQ==")
+        }.getOrNull()?.let(InnertubeParser::parsePodcastSearchResults).orEmpty()
+        if (scoped.isNotEmpty()) {
+            withoutYoutubeEpisodesForLater(scoped)
+        } else {
+            val broad = Innertube.search(query)
+            withoutYoutubeEpisodesForLater(InnertubeParser.parsePodcastSearchResults(broad))
+        }
+    }
+
+    /**
      * The podcast shows the account follows, as library cards.
      */
     suspend fun podcastShows(): Result<List<ShelfItem>> = call("podcastShows") {

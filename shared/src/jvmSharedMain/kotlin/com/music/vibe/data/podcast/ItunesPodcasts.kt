@@ -55,6 +55,7 @@ object ItunesPodcasts {
     private data class CachedList<T>(val value: List<T>, val fetchedAtMs: Long)
     private val searchCache = java.util.concurrent.ConcurrentHashMap<String, CachedList<ItunesShow>>()
     private val episodesCache = java.util.concurrent.ConcurrentHashMap<String, CachedList<Song>>()
+    private val datedEpisodesCache = java.util.concurrent.ConcurrentHashMap<String, CachedList<DatedEpisode>>()
 
     private val client by lazy {
         HttpClient(OkHttp) {
@@ -122,53 +123,51 @@ object ItunesPodcasts {
         }
     }
 
+    /** A [Song] with its parsed publish timestamp (epoch millis) for feed ranking. */
+    data class DatedEpisode(val song: Song, val epochMs: Long?)
+
     /**
-     * Every episode of a show, parsed from its RSS (or Atom) feed.
-     *
-     * All of them, not a page: a podcast's back catalogue is the point of a
-     * podcast, and a "latest 100" cut off exactly the episodes somebody
-     * catching up wants. The feed is read with a real XML parser rather than
-     * a regex — feeds carry entity-escaped titles, CDATA and namespace
-     * prefixes that a pattern match mangles.
-     *
-     * Only entries that carry an audio enclosure become playable rows; each
-     * row's playback id is the enclosure URL itself, which the player treats
-     * as a direct stream. The list comes back newest-first, ordered by the
-     * item's own date rather than by the order the feed happened to list it
-     * in, so "oldest first" is a reverse of something already sorted.
+     * Fetches and parses every episode alongside its parsed publish epoch timestamp
+     * so recommendation and "Latest episodes" feeds can rank episodes across shows.
      */
-    suspend fun episodes(show: ItunesShow): List<Song> {
+    suspend fun datedEpisodes(show: ItunesShow): List<DatedEpisode> {
         val now = System.currentTimeMillis()
-        episodesCache[show.feedUrl]?.takeIf { now - it.fetchedAtMs < CACHE_TTL_MS }?.let { return it.value }
+        datedEpisodesCache[show.feedUrl]?.takeIf { now - it.fetchedAtMs < CACHE_TTL_MS }?.let { return it.value }
         val feed = runCatching { client.get(show.feedUrl).bodyAsText() }.getOrNull() ?: return emptyList()
-        // A whole back catalogue is a DOM of several MB of XML plus a date
-        // sort: tens to hundreds of ms. Kept off whatever called this, which
-        // is the ViewModel on Main.
         val parsed = withContext(Dispatchers.Default) {
-            runCatching { parseEpisodes(feed, show) }.getOrNull() ?: emptyList()
+            runCatching { parseDatedEpisodes(feed, show) }.getOrNull() ?: emptyList()
         }
         if (parsed.isNotEmpty()) {
+            if (datedEpisodesCache.size > 32) datedEpisodesCache.clear()
+            datedEpisodesCache[show.feedUrl] = CachedList(parsed, System.currentTimeMillis())
             if (episodesCache.size > 32) episodesCache.clear()
-            episodesCache[show.feedUrl] = CachedList(parsed, System.currentTimeMillis())
+            episodesCache[show.feedUrl] = CachedList(parsed.map { it.song }, System.currentTimeMillis())
         }
         return parsed
     }
 
     /**
-     * The feed, parsed into playable episodes — newest first.
-     *
-     * Split out from [episodes] so the parsing can be tested against real feed
-     * shapes without a network round trip.
+     * Every episode of a show, parsed from its RSS (or Atom) feed.
      */
-    internal fun parseEpisodes(feed: String, show: ItunesShow): List<Song> {
+    suspend fun episodes(show: ItunesShow): List<Song> {
+        val now = System.currentTimeMillis()
+        episodesCache[show.feedUrl]?.takeIf { now - it.fetchedAtMs < CACHE_TTL_MS }?.let { return it.value }
+        return datedEpisodes(show).map { it.song }
+    }
+
+    /**
+     * The feed, parsed into playable episodes — newest first.
+     */
+    internal fun parseEpisodes(feed: String, show: ItunesShow): List<Song> =
+        parseDatedEpisodes(feed, show).map { it.song }
+
+    internal fun parseDatedEpisodes(feed: String, show: ItunesShow): List<DatedEpisode> {
         val items = parseFeedItems(feed)
         val songs = items.mapNotNull { item -> item.toSong(show) }
-        // Newest first by the item's own date, where it gave one. Ties and
-        // undated items keep the feed's own order (the sort is stable).
         return if (songs.any { it.epochMs != null }) {
-            songs.sortedWith(compareByDescending { it.epochMs ?: Long.MIN_VALUE }).map { it.song }
+            songs.sortedWith(compareByDescending { it.epochMs ?: Long.MIN_VALUE })
         } else {
-            songs.map { it.song }
+            songs
         }
     }
 
@@ -182,28 +181,38 @@ object ItunesPodcasts {
         val epochMs: Long?,
     )
 
-    /** A [Song] with the epoch its date parsed to, for ordering only. */
-    private data class DatedSong(val song: Song, val epochMs: Long?)
-
-    private fun FeedItem.toSong(show: ItunesShow): DatedSong? {
+    private fun FeedItem.toSong(show: ItunesShow): DatedEpisode? {
         val primaryUrl = audioUrl?.takeIf { it.isNotBlank() }
             ?: videoUrl?.takeIf { it.isNotBlank() }
             ?: return null
         val resolvedVideoUrl = videoUrl?.takeIf { it.isNotBlank() }
         val hasVideo = resolvedVideoUrl != null
+        val formattedDate = formatShortDate(epochMs, published)
         val song = Song(
             videoId = primaryUrl,
             title = title?.takeIf { it.isNotBlank() } ?: "Episode",
             artist = show.name,
             thumbnailUrl = show.artworkUrl,
             durationText = duration,
-            publishedDate = published,
+            publishedDate = formattedDate,
             isVideo = hasVideo,
             isVideoOrigin = hasVideo,
             playbackSourceType = com.music.vibe.data.model.PlaybackSourceType.PODCASTS,
             podcastVideoUrl = resolvedVideoUrl,
         )
-        return DatedSong(song, epochMs)
+        return DatedEpisode(song, epochMs)
+    }
+
+    private fun formatShortDate(epochMs: Long?, raw: String?): String? {
+        if (epochMs != null) {
+            return runCatching {
+                val zdt = Instant.ofEpochMilli(epochMs).atZone(java.time.ZoneId.systemDefault())
+                val currentYear = ZonedDateTime.now().year
+                val pattern = if (zdt.year == currentYear) "MMM d" else "MMM d, yyyy"
+                DateTimeFormatter.ofPattern(pattern, Locale.getDefault()).format(zdt)
+            }.getOrNull() ?: raw
+        }
+        return raw?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun isAudioMedia(url: String, mimeType: String?, medium: String? = null): Boolean {

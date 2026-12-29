@@ -88,12 +88,15 @@ private val BestPartCardShape = RoundedCornerShape(18.dp)
 private val BestPartScrimColor = Color.Black.copy(alpha = 0.5f)
 private val BestPartSheetMaxWidth = 640.dp
 private val BestPartWarmAccent = Color(0xFFFFB74D)
+private val BestPartGlassFill = Color(0x990C0E14)
+private val BestPartGlassBorder = Color.White.copy(alpha = 0.20f)
 private const val BEST_PART_NUDGE_MS = 5_000L
 private const val BEST_PART_DISMISS_FRACTION = 0.25f
 
 /**
- * Floating pill displayed directly above the scrubber during the opening window
- * of an eligible track.
+ * Liquid Glass floating pill overlaid on album artwork during the opening
+ * window of an eligible track, jumping straight to the song's most replayed
+ * or listener-picked section.
  *
  * Visibility is derived into a discrete phase (`0`, `1`, `2`) so periodic
  * playhead ticks only recompose when crossing a visibility boundary.
@@ -130,22 +133,28 @@ internal fun BestPartChip(
     val isMine = bestPart?.isMine == true
     val chipLabel = stringResource(if (isMine) Res.string.your_best_part else Res.string.best_part)
     val chipCd = stringResource(Res.string.best_part_chip_cd)
+    val pillBorder = if (isMine) {
+        BestPartWarmAccent.copy(alpha = 0.48f)
+    } else {
+        BestPartGlassBorder
+    }
 
     Box(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier,
         contentAlignment = Alignment.CenterStart,
     ) {
         AnimatedVisibility(
             visible = visible,
             enter = fadeIn(tween(220, easing = FastOutSlowInEasing)) +
                 scaleIn(
-                    initialScale = 0.92f,
+                    initialScale = 0.90f,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 ) +
                 slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 3 },
             exit = fadeOut(tween(180)) +
                 slideOutVertically(tween(180)) { it / 3 },
         ) {
+            val startLabel = audioStartMs?.let(::formatBestPartTime)
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -164,20 +173,20 @@ internal fun BestPartChip(
                             onEdit()
                         },
                     ),
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.CenterStart,
             ) {
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
+                        .background(BestPartGlassFill)
                         .border(
                             width = 0.75.dp,
-                            color = Color.White.copy(alpha = if (isMine) 0.34f else 0.24f),
+                            color = pillBorder,
                             shape = CircleShape,
                         )
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
                         imageVector = if (isMine) {
@@ -186,18 +195,33 @@ internal fun BestPartChip(
                             Icons.Outlined.LocalFireDepartment
                         },
                         contentDescription = null,
-                        tint = if (isMine) BestPartWarmAccent else Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(16.dp),
+                        tint = if (isMine) BestPartWarmAccent else Color.White.copy(alpha = 0.94f),
+                        modifier = Modifier.size(15.dp),
                     )
                     Text(
                         text = chipLabel,
-                        style = MaterialTheme.typography.labelLarge.copy(
+                        style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.1.sp,
                         ),
-                        color = Color.White.copy(alpha = 0.95f),
+                        color = Color.White.copy(alpha = 0.96f),
                         maxLines = 1,
                     )
+                    if (startLabel != null) {
+                        Text(
+                            text = "· $startLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (isMine) {
+                                BestPartWarmAccent.copy(alpha = 0.92f)
+                            } else {
+                                Color.White.copy(alpha = 0.74f)
+                            },
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

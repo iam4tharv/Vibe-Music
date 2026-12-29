@@ -1,6 +1,7 @@
 package com.music.vibe.ui.replay
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,6 +106,7 @@ fun ReplayCreditCard(
             .aspectRatio(CARD_RATIO)
             .shadow(16.dp, CardShape, clip = false)
             .clip(CardShape)
+            .border(1.dp, Color.White.copy(alpha = 0.16f), CardShape)
             .clickable(onClick = onClick),
     ) {
         MeshGradientBackground(

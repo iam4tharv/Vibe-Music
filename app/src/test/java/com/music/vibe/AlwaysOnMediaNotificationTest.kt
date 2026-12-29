@@ -7,7 +7,6 @@ import android.content.Intent
 import android.os.IBinder
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ApplicationProvider
 import com.music.vibe.playback.AlwaysOnMediaNotification
 import com.music.vibe.playback.PlaybackDiagnostics
@@ -22,7 +21,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
-@OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AlwaysOnMediaNotificationTest {

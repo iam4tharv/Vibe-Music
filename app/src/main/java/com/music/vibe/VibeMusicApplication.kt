@@ -78,6 +78,7 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
         // Install persistent rolling file logger and crash handler early so startup
         // warnings, errors, and crashes survive process death.
         PersistentLogStore.install(this)
+        com.music.vibe.data.firebase.FirebaseCrashlyticsManager.init(this)
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
@@ -88,6 +89,7 @@ class VibeMusicApplication : Application(), SingletonImageLoader.Factory {
         // to logcat on debug builds as the app's own DebugLog always has.
         DebugLog.sink = DebugLog.Sink { level, tag, message, error ->
             PersistentLogStore.record(level, tag, message, error)
+            com.music.vibe.data.firebase.FirebaseCrashlyticsManager.logBreadcrumb(level, tag, message, error)
             if (BuildConfig.DEBUG) {
                 when (level) {
                     'D' -> android.util.Log.d(tag, message, error)

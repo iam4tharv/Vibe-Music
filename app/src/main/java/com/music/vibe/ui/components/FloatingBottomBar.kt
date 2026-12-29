@@ -44,10 +44,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,8 +59,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.vibe.data.settings.AppSettings
 import com.music.vibe.ui.haptics.Haptic
 import com.music.vibe.ui.haptics.rememberHaptics
-import com.music.vibe.ui.theme.NeonGlassTokens
-import com.music.vibe.ui.theme.SongNeonColors
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
@@ -166,7 +161,6 @@ fun FloatingBottomBar(
     onTabSelected: (Int) -> Unit,
     hazeState: HazeState,
     modifier: Modifier = Modifier,
-    neon: SongNeonColors = NeonGlassTokens.DefaultSongNeonColors,
 ) {
     val pillShape = remember { RoundedCornerShape(percent = 50) }
     val container = MaterialTheme.colorScheme.surface
@@ -223,13 +217,11 @@ fun FloatingBottomBar(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val glassOverlayTint = remember(isDark) {
         if (isDark) {
-            Color(0xFF171620).copy(alpha = 0.68f)
+            Color(0xFF161616).copy(alpha = 0.68f)
         } else {
-            Color(0xFFF3F3FA).copy(alpha = 0.72f)
+            Color(0xFFF6F6F6).copy(alpha = 0.72f)
         }
     }
-    val barSheenBrush = neon.sheenBrush(isDark = isDark, intensity = 0.95f)
-    val barBorderBrush = neon.borderBrush(isDark = isDark, intensity = 1.15f)
     val activeIndicatorFill = remember(isDark) {
         if (isDark) {
             Color.White.copy(alpha = 0.12f)
@@ -237,8 +229,6 @@ fun FloatingBottomBar(
             Color.Black.copy(alpha = 0.06f)
         }
     }
-    val activeIndicatorSheen = neon.sheenBrush(isDark = isDark, intensity = 1.25f)
-    val activeIndicatorBorder = neon.borderBrush(isDark = isDark, intensity = 1.05f)
 
     Box(
         modifier = modifier
@@ -261,8 +251,7 @@ fun FloatingBottomBar(
                         .background(glassOverlayTint, pillShape)
                 },
             )
-            .background(barSheenBrush, pillShape)
-            .border(0.95.dp, barBorderBrush, pillShape)
+            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, pillShape)
             .padding(horizontal = PILL_INSET, vertical = PILL_INSET),
     ) {
         if (tabWidthPx > 0f) {
@@ -284,13 +273,7 @@ fun FloatingBottomBar(
                         scaleY = 1f - lag * STRETCH * SQUASH
                     }
                     .clip(pillShape)
-                    .background(activeIndicatorFill)
-                    .background(activeIndicatorSheen)
-                    .border(
-                        width = 0.75.dp,
-                        brush = activeIndicatorBorder,
-                        shape = pillShape,
-                    ),
+                    .background(activeIndicatorFill),
             )
         }
 
@@ -356,7 +339,6 @@ fun FloatingBottomBar(
                         tab = tab,
                         selected = index == selectedIndex,
                         glassSpec = glassSpec,
-                        spectrumBrush = neon.spectrumBrush,
                         selectedTint = adaptiveTint,
                         unselectedTint = adaptiveTint?.copy(alpha = 0.65f),
                         pillShape = pillShape,
@@ -374,7 +356,6 @@ private fun BottomBarItem(
     tab: BottomTab,
     selected: Boolean,
     glassSpec: AnimationSpec<Float>,
-    spectrumBrush: androidx.compose.ui.graphics.Brush,
     pillShape: RoundedCornerShape,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -398,33 +379,6 @@ private fun BottomBarItem(
         label = "tabTint",
     )
     val interactionSource = remember { MutableInteractionSource() }
-    val spectrumIconModifier = remember(selected, spectrumBrush) {
-        if (selected) {
-            Modifier
-                .size(25.dp)
-                .graphicsLayer {
-                    val s = scaleAnim.value
-                    scaleX = s
-                    scaleY = s
-                    compositingStrategy = CompositingStrategy.Offscreen
-                }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = spectrumBrush,
-                        blendMode = BlendMode.SrcIn,
-                    )
-                }
-        } else {
-            Modifier
-                .size(25.dp)
-                .graphicsLayer {
-                    val s = scaleAnim.value
-                    scaleX = s
-                    scaleY = s
-                }
-        }
-    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -442,8 +396,14 @@ private fun BottomBarItem(
         Icon(
             imageVector = tab.icon,
             contentDescription = tab.label,
-            tint = if (selected) Color.White else tint,
-            modifier = spectrumIconModifier,
+            tint = tint,
+            modifier = Modifier
+                .size(25.dp)
+                .graphicsLayer {
+                    val s = scaleAnim.value
+                    scaleX = s
+                    scaleY = s
+                },
         )
         Spacer(Modifier.height(TAB_ICON_LABEL_GAP))
         Text(

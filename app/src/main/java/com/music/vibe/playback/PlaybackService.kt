@@ -671,6 +671,7 @@ class PlaybackService : MediaLibraryService() {
      * a running renderer. Moving the setting therefore rebuilds both players.
      */
     private var configuredFloatOutput = false
+    private var configuredStrictBitPerfect = false
     private var outputReconfigureJob: Job? = null
 
     /**
@@ -1810,6 +1811,7 @@ class PlaybackService : MediaLibraryService() {
             .setLoadErrorHandlingPolicy(PermanentAwareLoadErrorPolicy())
 
         configuredFloatOutput = shouldEnableFloatOutput()
+        configuredStrictBitPerfect = AppSettings.highFidelityOutput.value
         val exoPlayer = buildPlayer(
             spatialAudioProcessorA,
             equalizerProcessorA,
@@ -1981,21 +1983,43 @@ class PlaybackService : MediaLibraryService() {
             // on every call rather than closing over an instance that will
             // have changed hands.
             filters = object : TransitionFilters {
-                override fun incoming(lowPassHz: Float, highPassHz: Float) =
+                override fun incoming(lowPassHz: Float, highPassHz: Float) {
+                    if (AppSettings.highFidelityOutput.value) {
+                        activeFilter.bypassImmediately()
+                        return
+                    }
                     activeFilter.setCutoffs(lowPassHz, highPassHz)
+                }
 
-                override fun outgoing(lowPassHz: Float, highPassHz: Float) =
+                override fun outgoing(lowPassHz: Float, highPassHz: Float) {
+                    if (AppSettings.highFidelityOutput.value) {
+                        spareFilter.bypassImmediately()
+                        return
+                    }
                     spareFilter.setCutoffs(lowPassHz, highPassHz)
+                }
 
-                override fun incomingLeadMs(): Long = activeFilter.leadUs / 1000
+                override fun incomingLeadMs(): Long =
+                    if (AppSettings.highFidelityOutput.value) 0L else activeFilter.leadUs / 1000
 
-                override fun outgoingLeadMs(): Long = spareFilter.leadUs / 1000
+                override fun outgoingLeadMs(): Long =
+                    if (AppSettings.highFidelityOutput.value) 0L else spareFilter.leadUs / 1000
 
-                override fun incomingEcho(delaySeconds: Float, send: Float, dry: Float) =
+                override fun incomingEcho(delaySeconds: Float, send: Float, dry: Float) {
+                    if (AppSettings.highFidelityOutput.value) {
+                        activeFilter.parkEcho()
+                        return
+                    }
                     activeFilter.setEcho(delaySeconds, send, dry)
+                }
 
-                override fun outgoingEcho(delaySeconds: Float, send: Float, dry: Float) =
+                override fun outgoingEcho(delaySeconds: Float, send: Float, dry: Float) {
+                    if (AppSettings.highFidelityOutput.value) {
+                        spareFilter.parkEcho()
+                        return
+                    }
                     spareFilter.setEcho(delaySeconds, send, dry)
+                }
 
                 override fun parkEchoes() {
                     transitionFilterA.parkEcho()
@@ -2010,8 +2034,9 @@ class PlaybackService : MediaLibraryService() {
             onArmIncoming = { item, nextId -> spareLoudness().track(item.mediaId, nextId) },
             // Both sinks, not a role: the trim is about what the pair sums to.
             onBlendHeadroom = { trim ->
-                loudnessA.setBlendTrim(trim)
-                loudnessB.setBlendTrim(trim)
+                val effective = if (AppSettings.highFidelityOutput.value) 1f else trim
+                loudnessA.setBlendTrim(effective)
+                loudnessB.setBlendTrim(effective)
             },
             versionSwapActive = { versionSwapJob?.isActive == true },
         )
@@ -2244,14 +2269,15 @@ class PlaybackService : MediaLibraryService() {
             // Reset and configure standby player
             standbyPlayer.stop()
             standbyPlayer.clearMediaItems()
-            standbyPlayer.skipSilenceEnabled = activePlayer.skipSilenceEnabled
+            val highFi = AppSettings.highFidelityOutput.value
+            standbyPlayer.skipSilenceEnabled = activePlayer.skipSilenceEnabled && !highFi
             standbyPlayer.repeatMode = activePlayer.repeatMode
             standbyPlayer.shuffleModeEnabled = activePlayer.shuffleModeEnabled
             // The listener's speed, not the active player's: straight after an
             // Advanced Automix blend the active player is still easing off its
             // beatmatch stretch, and copying that would keep it for good.
-            standbyPlayer.setPlaybackSpeed(AppSettings.playbackSpeed.value)
-            standbyPlayer.volume = 0f
+            standbyPlayer.setPlaybackSpeed(if (highFi) 1f else AppSettings.playbackSpeed.value)
+            standbyPlayer.volume = if (highFi) 1f else 0f
             standbyPlayer.setMediaItems(newItems, currentIndex, alignedStartPos)
             spareLoudness().track(mediaId, nextMediaIdOf(standbyPlayer))
             standbyPlayer.playWhenReady = false
@@ -2359,6 +2385,14 @@ class PlaybackService : MediaLibraryService() {
                         standbyPlayer.playWhenReady = activePlayer.playWhenReady
                     }
 
+                    if (AppSettings.highFidelityOutput.value) {
+                        // In strict Bit-Perfect mode, cut cleanly at unity gain without volume ramping.
+                        standbyPlayer.volume = 1f
+                        activePlayer.volume = 1f
+                        loudnessA.setBlendTrim(1f)
+                        loudnessB.setBlendTrim(1f)
+                        break
+                    }
                     val inGain = sin(progress * (PI / 2.0)).toFloat()
                     val outGain = cos(progress * (PI / 2.0)).toFloat()
                     standbyPlayer.volume = inGain
@@ -3376,58 +3410,7 @@ class PlaybackService : MediaLibraryService() {
      * Everything else keeps the default behaviour, which is right: a shaped
      * response or a dropped connection is worth another go.
      */
-    private class PermanentAwareLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
-        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-            if (isPermanent(loadErrorInfo.exception)) return C.TIME_UNSET
-            return super.getRetryDelayMsFor(loadErrorInfo)
-        }
 
-        private fun isPermanent(error: Throwable?): Boolean {
-            var cause = error
-            var depth = 0
-            while (cause != null && depth++ < CAUSE_DEPTH) {
-                if (cause is StreamResolver.PermanentlyUnplayableException) return true
-                cause = cause.cause?.takeIf { it !== cause }
-            }
-            return false
-        }
-
-        private companion object {
-            /** Media3 and the coroutine machinery both wrap; nothing nests deeper than this. */
-            const val CAUSE_DEPTH = 8
-        }
-    }
-
-    /** Counts every byte a player reads, cache or network, progressive or DASH. */
-    private class CountingBandwidthMeter(private val delegate: BandwidthMeter) : BandwidthMeter by delegate {
-        val bytes = AtomicLong()
-
-        private val counter = object : TransferListener {
-            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                delegate.transferListener?.onTransferInitializing(source, dataSpec, isNetwork)
-            }
-
-            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                delegate.transferListener?.onTransferStart(source, dataSpec, isNetwork)
-            }
-
-            override fun onBytesTransferred(
-                source: DataSource,
-                dataSpec: DataSpec,
-                isNetwork: Boolean,
-                bytesTransferred: Int,
-            ) {
-                bytes.addAndGet(bytesTransferred.toLong())
-                delegate.transferListener?.onBytesTransferred(source, dataSpec, isNetwork, bytesTransferred)
-            }
-
-            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                delegate.transferListener?.onTransferEnd(source, dataSpec, isNetwork)
-            }
-        }
-
-        override fun getTransferListener(): TransferListener = counter
-    }
 
     /**
      * Puts a track that died mid-read back on its feet.
@@ -4422,13 +4405,7 @@ class PlaybackService : MediaLibraryService() {
         return StreamFormat(kbps = (bytes * 8 / seconds / 1000).toInt())
     }
 
-    /** Where the playing track stands, read off the player in one hop. */
-    private class SwapPoint(
-        val item: MediaItem,
-        val uri: String,
-        val position: Long,
-        val duration: Long,
-    )
+
 
     /**
      * Replaces the playing track's audio with [stream], keeping the position.
@@ -4862,18 +4839,7 @@ class PlaybackService : MediaLibraryService() {
      * changed once — see [StreamContainer], which holds that reasoning and the
      * test itself now that three paths need it rather than this one.
      */
-    private fun MediaItem.Builder.withResolvedStreamType(streamUrl: String): MediaItem.Builder =
-        StreamContainer.manifestMimeOf(streamUrl)?.let(::setMimeType) ?: this
 
-    /** How an audition in progress is coming along — see [auditionUpgrade]. */
-    private sealed interface Audition {
-        data object Waiting : Audition
-
-        /** Good, and buffered through this position in the track. */
-        class Ready(val bufferedTo: Long) : Audition
-
-        class Rejected(val why: String) : Audition
-    }
 
     /** User-selected duration tolerance, exposed in seconds and applied here in milliseconds. */
     private val upgradeLengthSlackMs: Long
@@ -5302,115 +5268,7 @@ class PlaybackService : MediaLibraryService() {
      * for some containers the fields are not all in the same place — see
      * [measure].
      */
-    private class Measured(
-        val sampleRateHz: Int?,
-        val channels: Int?,
-        val bitDepth: Int?,
-    ) {
-        /**
-         * What the samples cost per second once decoded, in kbps.
-         *
-         * `16-bit · 44.1 kHz · stereo` is 1411, `24-bit · 96 kHz · stereo` is
-         * 4608 — the figures Tidal, Qobuz and Apple Music all put next to a
-         * lossless track, and the only bitrate that means anything for one.
-         * A FLAC's *compressed* rate is a property of how compressible that
-         * particular recording was, so two copies of the same master at the
-         * same quality report different numbers and the comparison the reader
-         * is trying to make doesn't survive it.
-         *
-         * Null unless all three are known: two thirds of this product is not
-         * a bitrate.
-         */
-        val pcmBitrateKbps: Int?
-            get() {
-                val depth = bitDepth ?: return null
-                val rate = sampleRateHz ?: return null
-                val ch = channels ?: return null
-                return (depth.toLong() * rate * ch / 1000).toInt().takeIf { it > 0 }
-            }
-    }
 
-    /**
-     * What the renderer was handed, with the gaps its container left filled in
-     * from the stream's own header.
-     *
-     * A container is free not to state any of this, and one in use here
-     * doesn't: Tidal's FLAC arrives inside MP4, whose audio sample entry
-     * carries the sample rate as a 16.16 fixed-point field and is written
-     * zero, the escape the FLAC-in-ISOBMFF spec allows precisely because the
-     * real figure lives in the `dfLa` box below it. Media3 passes that box
-     * through as initialization data without folding it back into the
-     * `Format`, so `sampleRate` reached the stats line as 0 and `pcmEncoding`
-     * as unset — `audio/flac 0.0kHz ?-bit`, on a track that is plain
-     * 16-bit/44.1kHz and displayed as such everywhere else.
-     *
-     * Every figure here still comes from the bytes being decoded. This is not
-     * a fallback to what a source claimed; it is the same stream read at the
-     * one layer that always states it, because a FLAC frame cannot be decoded
-     * without it.
-     */
-    private fun Format.measure(): Measured {
-        val streamInfo = flacStreamInfo()
-        // The renderer's PCM encoding first: it is the one that would show a
-        // 24-bit master being truncated on the way to the sink, which is the
-        // whole reason the figure is on screen. STREAMINFO describes the file,
-        // so it can only answer what the file holds.
-        //
-        // Float is the exception, and has to be, because it is a carrier
-        // rather than a measurement. `MediaCodecAudioRenderer.getMediaFormat`
-        // asks the decoder for float output whenever the sink reports it can
-        // take one, so a plain 16-bit/44.1kHz file comes back through this
-        // path reading 32-bit exactly as readily as a master does — and then
-        // gets called Hi-Res Lossless, and wears the shine under the
-        // transport, on the strength of the container it happened to travel
-        // in. Nothing about a float buffer says how many bits were in the
-        // samples poured into it, so it is not asked.
-        val rendererDepth = if (pcmEncoding == C.ENCODING_PCM_FLOAT) null else bitDepthOf(pcmEncoding)
-        return Measured(
-            sampleRateHz = sampleRate.takeIf { it > 0 } ?: streamInfo?.sampleRateHz,
-            channels = channelCount.takeIf { it > 0 } ?: streamInfo?.channels,
-            bitDepth = rendererDepth ?: streamInfo?.bitDepth,
-        )
-    }
-
-    /** Sample rate, channel count and bit depth as a FLAC STREAMINFO block states them. */
-    private class FlacStreamInfo(val sampleRateHz: Int, val channels: Int, val bitDepth: Int)
-
-    /**
-     * The STREAMINFO block carried in this format's initialization data, for a
-     * FLAC stream that has one.
-     *
-     * The offset is found rather than assumed. Media3 hands the block over
-     * with a `fLaC` marker in front of it from both the MP4 and the raw path,
-     * but that is its business and not something worth depending on, so all
-     * three shapes — marker, bare block header, bare body — are recognised by
-     * looking for the header itself: a metadata block type of 0 (STREAMINFO)
-     * followed by a 24-bit length of 34.
-     */
-    private fun Format.flacStreamInfo(): FlacStreamInfo? {
-        if (sampleMimeType != MimeTypes.AUDIO_FLAC) return null
-        val data = initializationData.firstOrNull() ?: return null
-        fun byteAt(i: Int) = data[i].toInt() and 0xFF
-        fun headerAt(i: Int) = data.size > i + 3 &&
-            (byteAt(i) and 0x7F) == 0 &&
-            byteAt(i + 1) == 0 && byteAt(i + 2) == 0 && byteAt(i + 3) == STREAM_INFO_BYTES
-        val body = when {
-            data.size >= 4 && String(data, 0, 4, Charsets.US_ASCII) == "fLaC" ->
-                if (headerAt(4)) 8 else 4
-            headerAt(0) -> 4
-            else -> 0
-        }
-        if (data.size < body + STREAM_INFO_BYTES) return null
-        fun at(i: Int) = byteAt(body + i)
-        // STREAMINFO opens with two 16-bit block sizes and two 24-bit frame
-        // sizes — ten bytes — and then packs, without alignment, a 20-bit
-        // sample rate, a 3-bit channel count and a 5-bit sample depth, the
-        // last two both stored one less than they mean.
-        val sampleRate = (at(10) shl 12) or (at(11) shl 4) or (at(12) shr 4)
-        val channels = ((at(12) shr 1) and 0x07) + 1
-        val bitDepth = (((at(12) and 0x01) shl 4) or (at(13) shr 4)) + 1
-        return FlacStreamInfo(sampleRate, channels, bitDepth).takeIf { sampleRate > 0 }
-    }
 
     /**
      * Publishes what the decoder is really being fed, for "stats for nerds"
@@ -5724,14 +5582,7 @@ class PlaybackService : MediaLibraryService() {
      * common for pass-through and for formats decoded straight to float, and
      * is reported as unknown rather than as a failure.
      */
-    private fun bitDepthOf(pcmEncoding: Int): Int? = when (pcmEncoding) {
-        C.ENCODING_PCM_8BIT -> 8
-        C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 16
-        C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
-        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> 32
-        C.ENCODING_PCM_FLOAT -> 32
-        else -> null
-    }
+
 
     /**
      * Tell the home-screen widgets what is playing.
@@ -6131,38 +5982,42 @@ class PlaybackService : MediaLibraryService() {
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean,
         ): AudioSink {
+            val strictBitPerfect = AppSettings.highFidelityOutput.value
+            val processorChain = if (strictBitPerfect) {
+                // Zero-processor chain: no SilenceSkippingAudioProcessor, no SonicAudioProcessor.
+                object : androidx.media3.common.audio.AudioProcessorChain {
+                    override fun getAudioProcessors(): Array<AudioProcessor> = emptyArray()
+                    override fun applyPlaybackParameters(
+                        playbackParameters: androidx.media3.common.PlaybackParameters,
+                    ): androidx.media3.common.PlaybackParameters =
+                        androidx.media3.common.PlaybackParameters.DEFAULT
+                    override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
+                    override fun getMediaDuration(playoutDuration: Long): Long = playoutDuration
+                    override fun getSkippedOutputFrameCount(): Long = 0L
+                }
+            } else {
+                DefaultAudioSink.DefaultAudioProcessorChain(
+                    emptyArray<AudioProcessor>(),
+                    SilenceSkippingAudioProcessor(
+                        MIN_SILENCE_US,
+                        SilenceSkippingAudioProcessor.DEFAULT_SILENCE_RETENTION_RATIO,
+                        SilenceSkippingAudioProcessor.DEFAULT_MAX_SILENCE_TO_KEEP_DURATION_US,
+                        SilenceSkippingAudioProcessor.DEFAULT_MIN_VOLUME_TO_KEEP_PERCENTAGE,
+                        SilenceSkippingAudioProcessor.DEFAULT_SILENCE_THRESHOLD_LEVEL,
+                    ),
+                    SonicAudioProcessor(),
+                )
+            }
             val defaultSink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 // Speed handled by the AudioTrack itself on a float-capable
-                // route, rather than by Sonic. `DefaultAudioSink.configure`
-                // appends `audioProcessorChain.getAudioProcessors()` — which is
-                // where Sonic lives — only on its 16-bit branch; the float
-                // branch gets the format converter and nothing else. With the
-                // stock flag, changing speed on a float route therefore left
-                // the audio playing at 1x while `getMediaDuration` went on
-                // scaling, so the position clock drifted away from the sound.
-                // AudioTrack's own playback params work on either branch.
-                //
-                // Silence skipping is in that same dropped chain and has no
-                // such escape hatch; the equaliser screen says so, and the
-                // equaliser itself is unaffected because it runs upstream in
-                // [PrecisionAudioSink], not here.
+                // route, rather than by Sonic. In strict Bit-Perfect mode we
+                // disable AudioTrack PlaybackParams entirely so pitch/speed
+                // resampling is never engaged by the OS track.
                 .setEnableAudioTrackPlaybackParams(
-                    enableAudioTrackPlaybackParams || enableFloatOutput,
+                    !strictBitPerfect && (enableAudioTrackPlaybackParams || enableFloatOutput),
                 )
-                .setAudioProcessorChain(
-                    DefaultAudioSink.DefaultAudioProcessorChain(
-                        emptyArray<AudioProcessor>(),
-                        SilenceSkippingAudioProcessor(
-                            MIN_SILENCE_US,
-                            SilenceSkippingAudioProcessor.DEFAULT_SILENCE_RETENTION_RATIO,
-                            SilenceSkippingAudioProcessor.DEFAULT_MAX_SILENCE_TO_KEEP_DURATION_US,
-                            SilenceSkippingAudioProcessor.DEFAULT_MIN_VOLUME_TO_KEEP_PERCENTAGE,
-                            SilenceSkippingAudioProcessor.DEFAULT_SILENCE_THRESHOLD_LEVEL,
-                        ),
-                        SonicAudioProcessor(),
-                    ),
-                )
+                .setAudioProcessorChain(processorChain)
                 .build()
 
             // Transition filtering last of the three: widening is a
@@ -6194,13 +6049,23 @@ class PlaybackService : MediaLibraryService() {
                         val activeDevice = resolveActiveOutputDevice()
                         if (resolveActiveRouteKind(activeDevice) == AudioRouting.Kind.USB) {
                             audioManager?.let { mgr ->
-                                DirectAudioProbe.applyBitPerfectMixerForExactFormat(
+                                DirectAudioProbe.registerMixerAttributesListener(mgr) { reason ->
+                                    AudioOutputStatus.publishBitPerfectMixerRevoked(reason)
+                                }
+                                val applied = DirectAudioProbe.applyBitPerfectMixerForExactFormat(
                                     audioManager = mgr,
                                     activeDevice = activeDevice,
                                     sampleRateHz = sr,
                                     channelCount = ch,
                                     encoding = PrecisionAudioSink.mapFromPcmEncoding(enc),
                                 )
+                                if (applied) {
+                                    AudioOutputStatus.publishBitPerfectMixerActive(true)
+                                } else {
+                                    AudioOutputStatus.publishBitPerfectMixerRevoked(
+                                        "USB DAC or Android OS declined MIXER_BEHAVIOR_BIT_PERFECT for ${sr} Hz",
+                                    )
+                                }
                             }
                         }
                     }
@@ -6286,12 +6151,15 @@ class PlaybackService : MediaLibraryService() {
         }
         val desiredEnc = desiredPlatformEncodingForFormat(format)
         val directSupport = if (sampleRate != null) {
+            // Defer applying MIXER_BEHAVIOR_BIT_PERFECT to PrecisionAudioSink's
+            // onBeforeConfigureDirectTrack callback, which knows the decoder's exact
+            // PCM encoding rather than guessing from container MIME type.
             DirectAudioProbe.probeDirectSupport(
                 audioManager = manager,
                 sampleRateHz = sampleRate,
                 channelCount = channels,
                 activeDevice = activeDevice,
-                applyBitPerfectMixerIfSupported = wantsBitPerfectMixer,
+                applyBitPerfectMixerIfSupported = false,
                 desiredEncoding = desiredEnc,
             )
         } else {
@@ -6436,7 +6304,7 @@ class PlaybackService : MediaLibraryService() {
             sampleRateHz = sampleRate,
             channelCount = channels,
             activeDevice = activeDevice,
-            applyBitPerfectMixerIfSupported = wantsBitPerfectMixer,
+            applyBitPerfectMixerIfSupported = false,
             desiredEncoding = desiredEnc,
         )
         val directUsbProbe = if (routeKind == AudioRouting.Kind.USB) UsbDirectManager.probe(this) else null
@@ -6484,7 +6352,8 @@ class PlaybackService : MediaLibraryService() {
             // Wait for the short transition to settle, then swap the engine.
             while (crossfade?.isTransitioning() == true) delay(50)
             val requestedFloat = shouldEnableFloatOutput()
-            if (requestedFloat == configuredFloatOutput) {
+            val requestedStrict = AppSettings.highFidelityOutput.value
+            if (requestedFloat == configuredFloatOutput && requestedStrict == configuredStrictBitPerfect) {
                 applyOutputRoute()
             } else {
                 rebuildPlayersForOutput(requestedFloat)
@@ -6514,6 +6383,7 @@ class PlaybackService : MediaLibraryService() {
         oldActive.removeAnalyticsListener(formatListener)
 
         configuredFloatOutput = enableFloat
+        configuredStrictBitPerfect = AppSettings.highFidelityOutput.value
         activeFilter = transitionFilterA
         spareFilter = transitionFilterB
         val newActive = buildPlayer(
@@ -6713,6 +6583,35 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.usbTransportMode.drop(1).collect { requestOutputReconfiguration() }
         }
         scope.launch {
+            val initialHighFi = AppSettings.highFidelityOutput.value
+            if (initialHighFi) {
+                equalizerProcessorA.bypassImmediately()
+                equalizerProcessorB.bypassImmediately()
+                loudnessA.bypassImmediately()
+                loudnessB.bypassImmediately()
+                spatialAudioProcessorA.enabled = false
+                spatialAudioProcessorB.enabled = false
+                transitionFilterA.bypassImmediately()
+                transitionFilterB.bypassImmediately()
+                AudioOutputStatus.resetPcmVerification()
+                audioManager?.let { mgr ->
+                    DirectAudioProbe.registerMixerAttributesListener(mgr) { reason ->
+                        AudioOutputStatus.publishBitPerfectMixerRevoked(reason)
+                    }
+                }
+            }
+            AudioOutputStatus.publishBitPerfectLocks(
+                com.music.vibe.playback.audio.BitPerfectLockState(
+                    strictModeEnabled = initialHighFi,
+                    unityVolumeLocked = initialHighFi,
+                    speedLocked = initialHighFi,
+                    dspBypassed = initialHighFi,
+                    crossfadeDisabled = initialHighFi,
+                    resamplerBypassed = initialHighFi,
+                    skipSilenceDisabled = initialHighFi,
+                    auxEffectsDetached = initialHighFi,
+                ),
+            )
             AppSettings.highFidelityOutput.drop(1).collect { highFi ->
                 eachPlayer {
                     it.skipSilenceEnabled = AppSettings.skipSilence.value && !highFi
@@ -6721,10 +6620,39 @@ class PlaybackService : MediaLibraryService() {
                         it.volume = 1f
                     }
                 }
-                if (!highFi) {
+                if (highFi) {
+                    equalizerProcessorA.bypassImmediately()
+                    equalizerProcessorB.bypassImmediately()
+                    loudnessA.bypassImmediately()
+                    loudnessB.bypassImmediately()
+                    spatialAudioProcessorA.enabled = false
+                    spatialAudioProcessorB.enabled = false
+                    transitionFilterA.bypassImmediately()
+                    transitionFilterB.bypassImmediately()
+                    AudioOutputStatus.resetPcmVerification()
+                    audioManager?.let { mgr ->
+                        DirectAudioProbe.registerMixerAttributesListener(mgr) { reason ->
+                            AudioOutputStatus.publishBitPerfectMixerRevoked(reason)
+                        }
+                    }
+                } else {
+                    DirectAudioProbe.unregisterMixerAttributesListener(audioManager)
+                    DirectAudioProbe.clearBitPerfectMixerAttributes(audioManager)
                     val speed = AppSettings.playbackSpeed.value
                     crossfade?.applyPlaybackSpeed(speed) ?: eachPlayer { it.setPlaybackSpeed(speed) }
                 }
+                AudioOutputStatus.publishBitPerfectLocks(
+                    com.music.vibe.playback.audio.BitPerfectLockState(
+                        strictModeEnabled = highFi,
+                        unityVolumeLocked = highFi,
+                        speedLocked = highFi,
+                        dspBypassed = highFi,
+                        crossfadeDisabled = highFi,
+                        resamplerBypassed = highFi,
+                        skipSilenceDisabled = highFi,
+                        auxEffectsDetached = highFi,
+                    ),
+                )
                 applyEqualizer()
                 applySpatialAudioEnabled()
                 setupLoudness(player?.currentMediaItem?.mediaId)
@@ -6814,7 +6742,12 @@ class PlaybackService : MediaLibraryService() {
      * audio thread is the one place that must not do that.
      */
     private fun applyEqualizer() {
-        val enabled = AppSettings.equalizerEnabled.value && !AppSettings.highFidelityOutput.value
+        if (AppSettings.highFidelityOutput.value) {
+            equalizerProcessorA.bypassImmediately()
+            equalizerProcessorB.bypassImmediately()
+            return
+        }
+        val enabled = AppSettings.equalizerEnabled.value
         val curve = when (AppSettings.equalizerMode.value) {
             EqualizerMode.DYNAMIC -> toneCurve(
                 x = AppSettings.equalizerToneX.value,
@@ -6877,6 +6810,12 @@ class PlaybackService : MediaLibraryService() {
      * is the whole point of the stage being per player.
      */
     private fun setupLoudness(mediaId: String?) {
+        if (AppSettings.highFidelityOutput.value) {
+            loudnessA.bypassImmediately()
+            loudnessB.bypassImmediately()
+            AudioOutputStatus.publishLoudness(gainDb = null, lufs = null)
+            return
+        }
         val exoPlayer = player ?: return
         activeLoudness().track(mediaId, nextMediaIdOf(exoPlayer))
         publishLoudnessFor(mediaId)
@@ -7009,6 +6948,9 @@ class PlaybackService : MediaLibraryService() {
         // is not a reason to leave either behind.
         spare?.release()
         spare = null
+        DirectAudioProbe.unregisterMixerAttributesListener(audioManager)
+        DirectAudioProbe.clearBitPerfectMixerAttributes(audioManager)
+        AudioOutputStatus.onResetPcmVerifier = null
         AudioOutputStatus.reset()
         NerdStats.forgetLastSession()
         localBitrateCache.clear()
@@ -7945,7 +7887,16 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             }
-            return if (resolved.isEmpty()) mediaItems else resolved
+            val safeResolved = resolved.filter { it.localConfiguration != null }
+            if (safeResolved.isNotEmpty()) return safeResolved
+            val safeIncoming = mediaItems.filter { it.localConfiguration != null }
+            if (safeIncoming.isEmpty() && mediaItems.isNotEmpty()) {
+                com.music.vibe.data.DebugLog.w(
+                    "PlaybackService",
+                    "resolveMediaItems produced no playable URIs for ${mediaItems.size} item(s); dropping unplayable items",
+                )
+            }
+            return safeIncoming
         }
     }
 
@@ -8039,8 +7990,7 @@ class PlaybackService : MediaLibraryService() {
             .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_NEVER)
             .build()
 
-        /** Length of a FLAC STREAMINFO block, which the format fixes at 34 bytes. */
-        const val STREAM_INFO_BYTES = 34
+
 
         const val CHANNEL_ID = AlwaysOnMediaNotification.CHANNEL_ID
         const val SESSION_ID = "VibeMusicPlayback"

@@ -14,10 +14,13 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import com.music.vibe.data.settings.OutputPcmMode
+import com.music.vibe.playback.audio.BitPerfectBadgeState
+import com.music.vibe.playback.audio.BitPerfectLockState
 import com.music.vibe.playback.audio.DirectAudioProbe
 import com.music.vibe.playback.audio.FallbackReason
 import com.music.vibe.playback.audio.OutputNegotiationResult
 import com.music.vibe.playback.audio.PcmEncoding
+import com.music.vibe.playback.audio.PcmHashVerifier
 import com.music.vibe.playback.audio.TransportType
 import com.music.vibe.playback.audio.bluetooth.BluetoothTelemetry
 import com.music.vibe.playback.audio.usb.DirectUsbProbeResult
@@ -73,6 +76,10 @@ object AudioOutputStatus {
         val outputExactDetail: String? = null,
         val loudnessGainDb: Float? = null,
         val loudnessLufs: Float? = null,
+        val pcmVerification: PcmHashVerifier.VerificationSnapshot = PcmHashVerifier.VerificationSnapshot(),
+        val bitPerfectLocks: BitPerfectLockState = BitPerfectLockState(),
+        val badgeState: BitPerfectBadgeState = BitPerfectBadgeState.OFF,
+        val isIsochronousUsbActive: Boolean = false,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -120,7 +127,11 @@ object AudioOutputStatus {
                 outputExact == other.outputExact &&
                 outputExactDetail == other.outputExactDetail &&
                 loudnessGainDb == other.loudnessGainDb &&
-                loudnessLufs == other.loudnessLufs
+                loudnessLufs == other.loudnessLufs &&
+                pcmVerification == other.pcmVerification &&
+                bitPerfectLocks == other.bitPerfectLocks &&
+                badgeState == other.badgeState &&
+                isIsochronousUsbActive == other.isIsochronousUsbActive
         }
 
         override fun hashCode(): Int {
@@ -168,6 +179,10 @@ object AudioOutputStatus {
             result = 31 * result + (outputExactDetail?.hashCode() ?: 0)
             result = 31 * result + (loudnessGainDb?.hashCode() ?: 0)
             result = 31 * result + (loudnessLufs?.hashCode() ?: 0)
+            result = 31 * result + pcmVerification.hashCode()
+            result = 31 * result + bitPerfectLocks.hashCode()
+            result = 31 * result + badgeState.hashCode()
+            result = 31 * result + isIsochronousUsbActive.hashCode()
             return result
         }
     }
@@ -381,6 +396,79 @@ object AudioOutputStatus {
         current.value = snapshot.copy(loudnessGainDb = gainDb, loudnessLufs = lufs)
     }
 
+    fun publishPcmVerification(verification: PcmHashVerifier.VerificationSnapshot) {
+        val snap = current.value.copy(pcmVerification = verification)
+        current.value = snap.copy(badgeState = computeBadgeState(snap))
+    }
+
+    fun publishBitPerfectLocks(locks: BitPerfectLockState) {
+        val snap = current.value.copy(bitPerfectLocks = locks)
+        current.value = snap.copy(badgeState = computeBadgeState(snap))
+    }
+
+    fun publishIsochronousUsbActive(active: Boolean) {
+        val snap = current.value.copy(isIsochronousUsbActive = active)
+        current.value = snap.copy(badgeState = computeBadgeState(snap))
+    }
+
+    fun publishBitPerfectMixerActive(active: Boolean, detail: String? = null) {
+        val snap = current.value.copy(
+            bitPerfectMixerActive = active,
+            fallbackReason = if (active) FallbackReason.NONE else current.value.fallbackReason,
+            fallbackDetail = if (active) null else (detail ?: current.value.fallbackDetail),
+        )
+        current.value = snap.copy(badgeState = computeBadgeState(snap))
+    }
+
+    fun publishBitPerfectMixerRevoked(detail: String) {
+        val snap = current.value.copy(
+            bitPerfectMixerActive = false,
+            fallbackReason = FallbackReason.OS_LIMITATION,
+            fallbackDetail = detail,
+        )
+        current.value = snap.copy(badgeState = computeBadgeState(snap))
+    }
+
+    /** Optional hook registered by the active sink so the UI "Reset Counters" action clears it. */
+    @Volatile
+    var onResetPcmVerifier: (() -> Unit)? = null
+
+    fun resetPcmVerification() {
+        onResetPcmVerifier?.invoke()
+        val snap = current.value.copy(pcmVerification = PcmHashVerifier.VerificationSnapshot())
+        current.value = snap.copy(badgeState = computeBadgeState(snap))
+    }
+
+    internal fun computeBadgeState(snapshot: Snapshot): BitPerfectBadgeState {
+        if (!snapshot.bitPerfectLocks.strictModeEnabled) return BitPerfectBadgeState.OFF
+        val verification = snapshot.pcmVerification
+        if (verification.hasData && !verification.hashesMatch) {
+            return BitPerfectBadgeState.MISMATCH_OR_INTERRUPTED
+        }
+        val hardwareBypassActive = snapshot.bitPerfectMixerActive ||
+            snapshot.isIsochronousUsbActive ||
+            snapshot.transportType == TransportType.AAUDIO_EXCLUSIVE ||
+            snapshot.transportType == TransportType.DIRECT_USB ||
+            (snapshot.transportType == TransportType.AUDIO_TRACK_DIRECT && snapshot.directPlaybackActual)
+        val noResample = !snapshot.resamplerActive &&
+            (snapshot.sourceSampleRateHz == null ||
+                snapshot.actualSampleRateHz == null ||
+                snapshot.sourceSampleRateHz == snapshot.actualSampleRateHz)
+        return when {
+            hardwareBypassActive &&
+                noResample &&
+                snapshot.bitPerfectLocks.allLocksEngaged &&
+                snapshot.outputExact &&
+                (!verification.hasData || verification.hashesMatch) ->
+                BitPerfectBadgeState.VERIFIED_BIT_PERFECT
+            snapshot.bitPerfectLocks.allLocksEngaged &&
+                (!verification.hasData || verification.hashesMatch) ->
+                BitPerfectBadgeState.APP_EXACT_OS_FALLBACK
+            else ->
+                BitPerfectBadgeState.MISMATCH_OR_INTERRUPTED
+        }
+    }
+
     fun publishAudioTrack(encoding: Int, sampleRateHz: Int, bufferSize: Int? = null) {
         val snap = current.value
         val isHighResOrFloat = encoding == AudioFormat.ENCODING_PCM_FLOAT ||
@@ -517,7 +605,20 @@ object AudioOutputStatus {
                     encodingSupported &&
                     encodingVerifiedDirect
 
-                if (isGenuineDirect) {
+                if (snapshot.isIsochronousUsbActive) {
+                    snapshot.copy(
+                        transportType = TransportType.DIRECT_USB,
+                        directPlaybackRequested = true,
+                        directPlaybackActual = true,
+                        directPlaybackRejected = false,
+                        directPlaybackSelected = true,
+                        systemMixerRateHz = null,
+                        halFormat = null,
+                        usbEndpointFormat = usbEndpointStr,
+                        fallbackReason = FallbackReason.NONE,
+                        fallbackDetail = null,
+                    )
+                } else if (isGenuineDirect) {
                     snapshot.copy(
                         transportType = TransportType.AUDIO_TRACK_DIRECT,
                         directPlaybackRequested = true,
@@ -597,6 +698,8 @@ object AudioOutputStatus {
                     )
                 }
             }
+        }.let { evaluated ->
+            evaluated.copy(badgeState = computeBadgeState(evaluated))
         }
     }
 

@@ -26,6 +26,7 @@ import com.music.vibe.data.lyrics.LyricsRepository
 import com.music.vibe.data.lyrics.LyricsSource
 import com.music.vibe.data.settings.AppSettings
 import com.music.vibe.data.innertube.Innertube
+import com.music.vibe.data.innertube.InnertubeParser
 import com.music.vibe.data.innertube.PlaybackTracker
 import com.music.vibe.data.innertube.StreamResolver
 import com.music.vibe.auth.CapturedSession
@@ -47,6 +48,7 @@ import com.music.vibe.data.model.LikeStatus
 import com.music.vibe.data.model.MoodGenre
 import com.music.vibe.data.model.MoodGenreSection
 import com.music.vibe.data.model.PlaylistPrivacy
+import com.music.vibe.data.model.PodcastEpisodeItem
 import com.music.vibe.data.model.SearchFilter
 import com.music.vibe.data.model.SearchResult
 import com.music.vibe.data.model.ShelfItem
@@ -57,9 +59,11 @@ import com.music.vibe.data.model.UiState
 import com.music.vibe.data.model.UserPlaylist
 import com.music.vibe.data.model.SearchHistoryEntity
 import com.music.vibe.data.model.EntityType
+import com.music.vibe.data.model.durationMillis
 import com.music.vibe.data.model.isPodcastOrAudiobook
 import com.music.vibe.data.podcast.ItunesPodcasts
 import com.music.vibe.data.podcast.ItunesShow
+import com.music.vibe.data.podcast.PodcastRecommender
 import com.music.vibe.data.podcast.PodcastShelfCache
 import com.music.vibe.data.settings.MediaProgress
 import com.music.vibe.data.settings.PodcastLibrary
@@ -71,6 +75,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -100,6 +105,7 @@ import com.music.vibe.playback.AudioCache
 import com.music.vibe.playback.StreamChoice
 import com.music.vibe.ui.screens.CACHE_FOLDER_BROWSE_ID
 import com.music.vibe.ui.screens.matchesSearch
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -617,7 +623,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _podcastSections = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
     val podcastSections: StateFlow<UiState<List<HomeShelf>>> = _podcastSections.asStateFlow()
 
+    private val _podcastChips = MutableStateFlow<List<HomeChip>>(defaultPodcastTopicChips())
+    val podcastChips: StateFlow<List<HomeChip>> = _podcastChips.asStateFlow()
+
+    private val _selectedPodcastChip = MutableStateFlow<HomeChip?>(null)
+    val selectedPodcastChip: StateFlow<HomeChip?> = _selectedPodcastChip.asStateFlow()
+
+    private val _podcastLoadingMore = MutableStateFlow(false)
+    val podcastLoadingMore: StateFlow<Boolean> = _podcastLoadingMore.asStateFlow()
+
     private var podcastSectionsLoaded = false
+    private var podcastContinuation: String? = null
+    private var unfilteredPodcastShelves: List<HomeShelf> = emptyList()
+    private var podcastChipJob: Job? = null
+    private var latestEpisodesJob: Job? = null
+    private val podcastCategoryCache = ConcurrentHashMap<String, List<ItunesShow>>()
 
     /** All iTunes shows fetched so far, keyed by collectionId. */
     private val itunesShows = ConcurrentHashMap<String, ItunesShow>()
@@ -672,9 +692,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         openItunesCollectionId?.let(::openItunesPodcast)
     }
 
-    // ---- Podcast user shelves: continue listening, liked, episodes for later ----
+    // ---- Podcast user shelves: continue listening, liked, episodes for later, new episodes ----
 
     private val _podcastShelfVersion = MutableStateFlow(0)
+    private val _rawLatestPodcastEpisodes = MutableStateFlow<List<PodcastEpisodeItem>>(emptyList())
+
+    fun onPodcastsShown() {
+        ensurePodcastsLoaded()
+        refreshPodcastShelves()
+    }
 
     private fun refreshPodcastShelves() {
         _podcastShelfVersion.value += 1
@@ -746,85 +772,134 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             name = show.name,
             artwork = show.artworkUrl,
             feedUrl = show.feedUrl,
+            artist = show.artist,
+            genre = show.genre,
         )
         itunesShows[show.collectionId] = show
         refreshPodcastShelves()
     }
 
     fun recordPodcastPlay(song: Song) {
-        val currentShow = openItunesCollectionId?.let { itunesShow(it) }
+        val inferredId = openItunesCollectionId
+            ?: song.albumId?.removePrefix("itunes:")?.takeIf { it.isNotBlank() && !it.startsWith("MPSP") && !it.startsWith("VL") }
+        val currentShow = inferredId?.let { itunesShow(it) }
         PodcastLibrary.recordRecentEpisode(
-            collectionId = currentShow?.collectionId ?: openItunesCollectionId.orEmpty(),
+            collectionId = currentShow?.collectionId ?: inferredId ?: song.albumId.orEmpty(),
             showName = currentShow?.name ?: song.artist,
             artwork = song.thumbnailUrl ?: currentShow?.artworkUrl,
             feedUrl = currentShow?.feedUrl,
             song = song,
         )
+        if (currentShow != null) {
+            PodcastLibrary.recordRecentShow(
+                collectionId = currentShow.collectionId,
+                name = currentShow.name,
+                artwork = currentShow.artworkUrl,
+                feedUrl = currentShow.feedUrl,
+                artist = currentShow.artist,
+                genre = currentShow.genre,
+            )
+        }
         refreshPodcastShelves()
     }
 
-    private fun org.json.JSONObject.toLikedShowShelfItem(): ShelfItem {
-        val collectionId = optString("collectionId")
-        val name = optString("name")
-        val artist = optString("artist")
-        val artwork = optString("artwork").takeIf { it.isNotBlank() }
-        val feedUrl = optString("feedUrl")
-        if (collectionId.isNotBlank() && feedUrl.isNotBlank()) {
-            itunesShows.putIfAbsent(
-                collectionId,
-                ItunesShow(
-                    collectionId = collectionId,
-                    name = name,
-                    artist = artist,
-                    artworkUrl = artwork,
-                    feedUrl = feedUrl,
-                    genre = null,
-                    trackCount = 0,
+    private fun org.json.JSONObject.toLikedShowShelfItem(): ShelfItem =
+        toLikedShowShelfItem(itunesShows)
+
+    private fun org.json.JSONObject.toRecentEpisodeShelfItem(): ShelfItem =
+        toRecentEpisodeShelf()
+
+    private fun org.json.JSONObject.toRecentSong(): Song =
+        toRecentSongModel()
+
+    private fun Song.toEpisodeShelfItem(): ShelfItem =
+        toEpisodeShelf()
+
+    private fun buildContinueItem(obj: org.json.JSONObject): PodcastRecommender.RecentEpisodeSignal {
+        val song = obj.toRecentSong()
+        val id = song.videoId
+        return PodcastRecommender.RecentEpisodeSignal(
+            song = song,
+            showId = obj.optString("collectionId"),
+            showName = obj.optString("show").ifBlank { song.artist },
+            lastPlayedMs = obj.optLong("lastPlayedMs", 0L),
+            progressFraction = MediaProgress.fraction(id) ?: 0f,
+            isListened = MediaProgress.isListened(id),
+            isLiked = PodcastLibrary.isEpisodeLiked(id),
+            isSavedForLater = PodcastLibrary.isEpisodeLater(id),
+        )
+    }
+
+    private fun PodcastEpisodeItem.withLivePlaybackState(): PodcastEpisodeItem {
+        val id = song.videoId
+        val isDone = MediaProgress.isListened(id)
+        val frac = if (isDone) 1f else (MediaProgress.fraction(id) ?: progressFraction)
+        val recordedDur = MediaProgress.durationMs(id).takeIf { it > 0L } ?: song.durationMillis()
+        val posMs = MediaProgress.positionMs(id)
+        val remaining = if (!isDone && recordedDur > 0L && posMs in 1L until recordedDur) {
+            (recordedDur - posMs).coerceAtLeast(0L)
+        } else null
+        return copy(
+            progressFraction = frac.coerceIn(0f, 1f),
+            remainingMs = remaining,
+            isListened = isDone,
+            isSaved = PodcastLibrary.isEpisodeLater(id),
+        )
+    }
+
+    val podcastContinueItems: StateFlow<List<PodcastEpisodeItem>> = _podcastShelfVersion.mapLatest {
+        val signals = PodcastLibrary.recentEpisodes().map(::buildContinueItem)
+        PodcastRecommender.rankContinueListening(signals)
+            .take(12)
+            .map { it.withLivePlaybackState() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val podcastLatestEpisodes: StateFlow<List<PodcastEpisodeItem>> = combine(
+        _rawLatestPodcastEpisodes,
+        _podcastShelfVersion,
+    ) { raw, _ ->
+        raw.map { it.withLivePlaybackState() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val podcastLaterItems: StateFlow<List<PodcastEpisodeItem>> = _podcastShelfVersion.mapLatest {
+        PodcastLibrary.laterEpisodes().map { song ->
+            PodcastEpisodeItem(
+                song = song,
+                showBrowseId = song.albumId,
+                showTitle = song.artist,
+                isSaved = true,
+            ).withLivePlaybackState()
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val yourShowsShelf: StateFlow<List<ShelfItem>> = combine(
+        _podcasts,
+        _podcastShelfVersion,
+    ) { ytmState, _ ->
+        val out = LinkedHashMap<String, ShelfItem>()
+        fun addShow(item: ShelfItem) {
+            val key = item.browseId?.takeIf { it.isNotBlank() }
+                ?: item.title.trim().lowercase(Locale.ROOT)
+            if (key.isNotBlank()) out.putIfAbsent(key, item)
+        }
+        (ytmState as? UiState.Success)?.data.orEmpty().forEach(::addShow)
+        PodcastLibrary.likedShows().map { it.toLikedShowShelfItem() }.forEach(::addShow)
+        PodcastLibrary.recentShows().forEach { obj ->
+            val id = obj.optString("collectionId").takeIf { it.isNotBlank() } ?: return@forEach
+            val name = obj.optString("name").takeIf { it.isNotBlank() } ?: return@forEach
+            val browseId = if (id.startsWith("MPSP") || id.startsWith("VL")) id else "itunes:$id"
+            addShow(
+                ShelfItem(
+                    title = name,
+                    subtitle = obj.optString("artist"),
+                    thumbnailUrl = obj.optString("artwork").takeIf { it.isNotBlank() },
+                    videoId = null,
+                    browseId = browseId,
                 ),
             )
         }
-        return ShelfItem(
-            title = name,
-            subtitle = artist,
-            thumbnailUrl = artwork,
-            videoId = null,
-            browseId = "itunes:$collectionId",
-        )
-    }
-
-    private fun org.json.JSONObject.toRecentEpisodeShelfItem(): ShelfItem {
-        val url = optString("url")
-        val title = optString("title")
-        val show = optString("show")
-        val artwork = optString("artwork").takeIf { it.isNotBlank() }
-        val collectionId = optString("collectionId").takeIf { it.isNotBlank() }
-        return ShelfItem(
-            title = title,
-            subtitle = show,
-            thumbnailUrl = artwork,
-            videoId = url,
-            browseId = collectionId?.let { "itunes:$it" },
-        )
-    }
-
-    private fun org.json.JSONObject.toRecentSong(): Song = Song(
-        videoId = optString("url"),
-        title = optString("title"),
-        artist = optString("show"),
-        thumbnailUrl = optString("artwork").takeIf { it.isNotBlank() },
-    )
-
-    private fun Song.toEpisodeShelfItem(): ShelfItem = ShelfItem(
-        title = title,
-        subtitle = listOfNotNull(
-            artist.takeIf { it.isNotBlank() },
-            publishedDate?.takeIf { it.isNotBlank() },
-            durationText?.takeIf { it.isNotBlank() },
-        ).joinToString(" · "),
-        thumbnailUrl = thumbnailUrl,
-        videoId = videoId,
-        browseId = null,
-    )
+        out.values.toList()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val podcastContinueShelf: StateFlow<HomeShelf?> = _podcastShelfVersion.mapLatest {
@@ -871,16 +946,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _podcastSearchResults.value = UiState.Loading
         itunesSearchJob = viewModelScope.launch {
             delay(250)
-            _podcastSearchResults.value = runCatching {
-                ItunesPodcasts.search(trimmed, limit = 25)
-            }.fold(
-                onSuccess = { shows ->
-                    shows.forEach { itunesShows[it.collectionId] = it }
-                    UiState.Success(shows.map { it.toShelfItem() })
-                },
-                onFailure = { UiState.Error(it.friendly()) },
-            )
+            coroutineScope {
+                val ytmDeferred = async { runCatching { YtMusicRepository.searchPodcasts(trimmed).getOrNull() }.getOrNull().orEmpty() }
+                val itunesDeferred = async { runCatching { ItunesPodcasts.search(trimmed, limit = 25) }.getOrNull().orEmpty() }
+                val ytmItems = ytmDeferred.await()
+                val itunesList = itunesDeferred.await()
+                itunesList.forEach { itunesShows[it.collectionId] = it }
+                val itunesItems = itunesList.map { it.toShelfItem() }
+                val merged = mergePodcastSearchItems(ytmItems, itunesItems)
+                _podcastSearchResults.value = if (merged.isEmpty() && ytmItems.isEmpty() && itunesItems.isEmpty()) {
+                    UiState.Success(emptyList())
+                } else {
+                    UiState.Success(merged)
+                }
+            }
         }
+    }
+
+    private fun mergePodcastSearchItems(
+        ytmItems: List<ShelfItem>,
+        itunesItems: List<ShelfItem>,
+    ): List<ShelfItem> {
+        val out = LinkedHashMap<String, ShelfItem>()
+        fun add(item: ShelfItem) {
+            val key = item.videoId?.let { "v:$it" }
+                ?: item.browseId?.let { "b:$it" }
+                ?: "t:${item.title.trim().lowercase(Locale.ROOT)}"
+            out.putIfAbsent(key, item)
+        }
+        // Lead with YTM top show/episode hits, then interleave RSS shows cleanly without title clutter.
+        val seenTitles = HashSet<String>()
+        ytmItems.forEach { item ->
+            val titleKey = item.title.trim().lowercase(Locale.ROOT)
+            seenTitles += titleKey
+            add(item)
+        }
+        itunesItems.forEach { item ->
+            val titleKey = item.title.trim().lowercase(Locale.ROOT)
+            if (seenTitles.add(titleKey)) add(item)
+        }
+        return out.values.toList()
     }
 
     fun submitPodcastSearch() {
@@ -2266,53 +2371,363 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fetchPodcastSections() = coroutineScope {
-        val jobs = listOf(
+        val signals = buildUserPodcastSignals()
+        val profile = PodcastRecommender.buildProfile(signals)
+        val hourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val rankedCategories = PodcastRecommender.rankCategories(
+            categories = ItunesPodcasts.CATEGORIES,
+            profile = profile,
+            hourOfDay = hourOfDay,
+        )
+
+        val ytmDeferred = async { runCatching { YtMusicRepository.podcastFeed().getOrNull() }.getOrNull() }
+        val topChartsDeferred = async {
+            runCatching { ItunesPodcasts.search("top podcasts", limit = 25) }.getOrNull().orEmpty()
+        }
+        val anchorQuery = profile.anchorShow?.let { anchor ->
+            anchor.genre?.takeIf { it.isNotBlank() } ?: anchor.name
+        }
+        val anchorDeferred = anchorQuery?.let { q ->
+            async { runCatching { ItunesPodcasts.search("$q podcast", limit = 16) }.getOrNull().orEmpty() }
+        }
+        val categoryJobs = rankedCategories.map { (title, query) ->
             async {
-                val res = runCatching { ItunesPodcasts.search("top podcasts", limit = 15) }.getOrNull()
-                res?.takeIf { it.isNotEmpty() }?.let { "Recommended" to it }
-            },
-        ) + ItunesPodcasts.CATEGORIES.map { (title, query) ->
-            async {
-                val res = runCatching { ItunesPodcasts.search("$query podcast", limit = 15) }.getOrNull()
-                res?.takeIf { it.isNotEmpty() }?.let { title to it }
+                val res = runCatching { ItunesPodcasts.search("$query podcast", limit = 15) }.getOrNull().orEmpty()
+                if (res.isNotEmpty()) {
+                    podcastCategoryCache[query] = res
+                    title to res
+                } else {
+                    null
+                }
             }
         }
-        val rawShelves = jobs.mapNotNull { it.await() }.filter { (_, shows) -> shows.isNotEmpty() }
-        if (rawShelves.isNotEmpty()) {
-            val cacheShelves = rawShelves.map { (title, shows) ->
-                PodcastShelfCache.Shelf(title = title, shows = shows)
+
+        val ytmFeed = ytmDeferred.await()
+        val topCharts = topChartsDeferred.await()
+        val anchorMatches = anchorDeferred?.await().orEmpty()
+        val categoryShelves = categoryJobs.mapNotNull { it.await() }
+
+        val allCandidates = buildList {
+            addAll(topCharts)
+            addAll(anchorMatches)
+            categoryShelves.forEach { (_, shows) -> addAll(shows) }
+        }
+        allCandidates.forEach { itunesShows[it.collectionId] = it }
+
+        val recommended = PodcastRecommender.recommendShows(
+            candidates = allCandidates,
+            profile = profile,
+            hourOfDay = hourOfDay,
+            excludeFollowed = true,
+            limit = 18,
+        )
+
+        val cacheShelves = buildList {
+            if (recommended.isNotEmpty()) {
+                add(PodcastShelfCache.Shelf(title = text(R.string.podcasts_recommended), shows = recommended))
             }
+            val anchorShow = profile.anchorShow
+            if (anchorShow != null && anchorMatches.isNotEmpty()) {
+                val related = anchorMatches
+                    .filterNot { it.collectionId == anchorShow.collectionId }
+                    .distinctBy { it.collectionId }
+                    .take(15)
+                if (related.isNotEmpty()) {
+                    add(
+                        PodcastShelfCache.Shelf(
+                            title = getApplication<Application>().getString(
+                                R.string.podcasts_more_like_show,
+                                anchorShow.name,
+                            ),
+                            shows = related,
+                        ),
+                    )
+                }
+            }
+            categoryShelves.forEach { (title, shows) ->
+                add(PodcastShelfCache.Shelf(title = title, shows = shows))
+            }
+        }
+
+        if (cacheShelves.isNotEmpty()) {
             PodcastShelfCache.save(getApplication(), cacheShelves)
-            _podcastSections.value = UiState.Success(cacheShelves.toHomeShelves())
+        }
+
+        val catalogHomeShelves = cacheShelves.toHomeShelves()
+        val ytmShelves = ytmFeed?.shelves.orEmpty()
+        val mergedShelves = PodcastRecommender.mergeYtmAndCatalogShelves(ytmShelves, catalogHomeShelves)
+
+        podcastContinuation = ytmFeed?.continuation
+        updatePodcastTopicChips(ytmFeed?.chips.orEmpty(), rankedCategories)
+
+        if (mergedShelves.isNotEmpty()) {
+            unfilteredPodcastShelves = mergedShelves
+            val active = _selectedPodcastChip.value
+            if (active == null || isVirtualPodcastFilter(active)) {
+                _podcastSections.value = UiState.Success(mergedShelves)
+            }
         } else if (_podcastSections.value !is UiState.Success) {
             _podcastSections.value = UiState.Error(text(R.string.podcasts_empty))
+        }
+
+        // Refresh "New episodes" feed asynchronously from followed, recent, and top shows.
+        val episodeShows = buildList {
+            addAll(signals.likedShows)
+            signals.recentShows.forEach { recent ->
+                itunesShow(recent.id)?.let(::add)
+            }
+            addAll(recommended.take(4))
+            addAll(topCharts.take(3))
+        }.distinctBy { it.collectionId }.filter { it.feedUrl.isNotBlank() }.take(8)
+        refreshLatestPodcastEpisodes(profile, episodeShows, ytmShelves)
+    }
+
+    private fun updatePodcastTopicChips(
+        ytmChips: List<HomeChip>,
+        rankedCategories: List<Pair<String, String>>,
+    ) {
+        val out = ArrayList<HomeChip>()
+        val seen = HashSet<String>()
+        // Built-in YTM filter pills come first, followed by YTM topic chips and ranked categories.
+        builtInPodcastFilterChips().forEach { chip ->
+            if (seen.add(chip.title.lowercase(Locale.ROOT))) out += chip
+        }
+        ytmChips.forEach { chip ->
+            if (seen.add(chip.title.lowercase(Locale.ROOT))) out += chip
+        }
+        rankedCategories.forEach { (title, query) ->
+            if (seen.add(title.lowercase(Locale.ROOT))) {
+                out += HomeChip(title = title, browseId = "$PODCAST_CAT_CHIP_PREFIX$query")
+            }
+        }
+        _podcastChips.value = out
+    }
+
+    private fun builtInPodcastFilterChips(): List<HomeChip> = listOf(
+        HomeChip(title = text(R.string.podcasts_chip_new_episodes), browseId = PODCAST_FILTER_NEW_EPISODES),
+        HomeChip(title = text(R.string.podcasts_chip_saved), browseId = PODCAST_FILTER_SAVED),
+        HomeChip(title = text(R.string.podcasts_chip_shows), browseId = PODCAST_FILTER_SHOWS),
+    )
+
+    private fun defaultPodcastTopicChips(): List<HomeChip> =
+        builtInPodcastFilterChips() + ItunesPodcasts.CATEGORIES.map { (title, query) ->
+            HomeChip(title = title, browseId = "$PODCAST_CAT_CHIP_PREFIX$query")
+        }
+
+    fun isVirtualPodcastFilter(chip: HomeChip?): Boolean = chip != null && (
+        chip.browseId == PODCAST_FILTER_NEW_EPISODES ||
+            chip.browseId == PODCAST_FILTER_SAVED ||
+            chip.browseId == PODCAST_FILTER_SHOWS
+        )
+
+    fun clearPodcastChip(): Boolean {
+        if (_selectedPodcastChip.value == null) return false
+        podcastChipJob?.cancel()
+        _selectedPodcastChip.value = null
+        if (unfilteredPodcastShelves.isNotEmpty()) {
+            _podcastSections.value = UiState.Success(unfilteredPodcastShelves)
+        }
+        return true
+    }
+
+    fun selectPodcastChip(chip: HomeChip?) {
+        if (chip == null) {
+            clearPodcastChip()
+            return
+        }
+        val current = _selectedPodcastChip.value
+        if (current != null && current.browseId == chip.browseId && current.title.equals(chip.title, ignoreCase = true)) {
+            clearPodcastChip()
+            return
+        }
+        if (current == null || !isVirtualPodcastFilter(current)) {
+            val currentShelves = (_podcastSections.value as? UiState.Success)?.data.orEmpty()
+            if (currentShelves.isNotEmpty() && unfilteredPodcastShelves.isEmpty()) {
+                unfilteredPodcastShelves = currentShelves
+            }
+        }
+        podcastChipJob?.cancel()
+        _selectedPodcastChip.value = chip
+        if (isVirtualPodcastFilter(chip)) {
+            // Instant client-side view switch for New episodes / Saved / Shows.
+            if (unfilteredPodcastShelves.isNotEmpty()) {
+                _podcastSections.value = UiState.Success(unfilteredPodcastShelves)
+            }
+            return
+        }
+        _podcastSections.value = UiState.Loading
+        podcastChipJob = viewModelScope.launch {
+            if (chip.browseId.startsWith(PODCAST_CAT_CHIP_PREFIX)) {
+                val query = chip.browseId.removePrefix(PODCAST_CAT_CHIP_PREFIX)
+                val cached = podcastCategoryCache[query].orEmpty()
+                val shows = if (cached.isNotEmpty()) cached else {
+                    runCatching { ItunesPodcasts.search("$query podcast", limit = 25) }.getOrNull().orEmpty()
+                        .also { if (it.isNotEmpty()) podcastCategoryCache[query] = it }
+                }
+                shows.forEach { itunesShows[it.collectionId] = it }
+                if (_selectedPodcastChip.value == chip) {
+                    if (shows.isNotEmpty()) {
+                        val catShelf = HomeShelf(
+                            title = chip.title,
+                            items = shows.map { it.toShelfItem() },
+                        )
+                        val matchingCatalog = unfilteredPodcastShelves.filter {
+                            it.title.contains(chip.title, ignoreCase = true)
+                        }
+                        _podcastSections.value = UiState.Success(
+                            (listOf(catShelf) + matchingCatalog).distinctBy { it.title },
+                        )
+                    } else if (unfilteredPodcastShelves.isNotEmpty()) {
+                        _selectedPodcastChip.value = null
+                        _podcastSections.value = UiState.Success(unfilteredPodcastShelves)
+                    } else {
+                        _podcastSections.value = UiState.Error(text(R.string.podcasts_empty))
+                    }
+                }
+            } else {
+                val ytmShelves = YtMusicRepository.podcastChipShelves(chip).getOrNull().orEmpty()
+                if (_selectedPodcastChip.value == chip) {
+                    if (ytmShelves.isNotEmpty()) {
+                        _podcastSections.value = UiState.Success(ytmShelves)
+                    } else {
+                        val fallback = runCatching { ItunesPodcasts.search("${chip.title} podcast", limit = 20) }
+                            .getOrNull().orEmpty()
+                        fallback.forEach { itunesShows[it.collectionId] = it }
+                        if (fallback.isNotEmpty()) {
+                            _podcastSections.value = UiState.Success(
+                                listOf(HomeShelf(title = chip.title, items = fallback.map { it.toShelfItem() })),
+                            )
+                        } else if (unfilteredPodcastShelves.isNotEmpty()) {
+                            _selectedPodcastChip.value = null
+                            _podcastSections.value = UiState.Success(unfilteredPodcastShelves)
+                        } else {
+                            _podcastSections.value = UiState.Error(text(R.string.podcasts_empty))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMorePodcasts() {
+        if (_selectedPodcastChip.value != null) return
+        val token = podcastContinuation ?: return
+        if (_podcastLoadingMore.value) return
+        _podcastLoadingMore.value = true
+        viewModelScope.launch {
+            YtMusicRepository.morePodcastHome(token).onSuccess { page ->
+                val existing = (_podcastSections.value as? UiState.Success)?.data ?: emptyList()
+                val added = page.shelves.withoutRepeatsOf(existing)
+                podcastContinuation = page.continuation.takeIf { added.isNotEmpty() }
+                if (added.isNotEmpty()) {
+                    val updated = existing + added
+                    unfilteredPodcastShelves = updated
+                    _podcastSections.value = UiState.Success(updated)
+                }
+            }
+            _podcastLoadingMore.value = false
+        }
+    }
+
+    private fun buildUserPodcastSignals(): PodcastRecommender.UserPodcastSignals {
+        val likedShows = PodcastLibrary.likedItunesShows()
+        val ytmShows = (_podcasts.value as? UiState.Success)?.data.orEmpty()
+        val likedIds = likedShows.mapTo(HashSet()) { it.collectionId }
+        val recentShows = PodcastLibrary.recentShows().mapNotNull { obj ->
+            val id = obj.optString("collectionId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            PodcastRecommender.RecentShowSignal(
+                id = id,
+                name = obj.optString("name"),
+                genre = obj.optString("genre").takeIf { it.isNotBlank() },
+                artist = obj.optString("artist"),
+                lastPlayedMs = obj.optLong("lastPlayedMs", 0L),
+                isLiked = id in likedIds,
+            )
+        }
+        val recentEpisodes = PodcastLibrary.recentEpisodes().map(::buildContinueItem)
+        val homeHints = (_home.value as? UiState.Success)?.data.orEmpty()
+            .flatMap { it.items }
+            .mapNotNull { it.subtitle.takeIf { s -> s.isNotBlank() } }
+            .distinct()
+        return PodcastRecommender.UserPodcastSignals(
+            likedShows = likedShows,
+            followedYtmShows = ytmShows,
+            recentShows = recentShows,
+            recentEpisodes = recentEpisodes,
+            savedEpisodes = PodcastLibrary.laterEpisodes(),
+            likedEpisodes = PodcastLibrary.likedEpisodes(),
+            musicInterestHints = homeHints,
+        )
+    }
+
+    private fun refreshLatestPodcastEpisodes(
+        profile: PodcastRecommender.TasteProfile,
+        shows: List<ItunesShow>,
+        ytmShelves: List<HomeShelf>,
+    ) {
+        latestEpisodesJob?.cancel()
+        latestEpisodesJob = viewModelScope.launch {
+            val rssEpisodes = coroutineScope {
+                shows.map { show ->
+                    async {
+                        runCatching { ItunesPodcasts.datedEpisodes(show) }.getOrNull().orEmpty()
+                            .take(6)
+                            .map { dated ->
+                                PodcastRecommender.DatedShowEpisode(
+                                    show = show,
+                                    song = dated.song,
+                                    epochMs = dated.epochMs,
+                                )
+                            }
+                    }
+                }.awaitAll().flatten()
+            }
+            val ytmEpisodes = ytmShelves.flatMap { shelf ->
+                shelf.items.mapNotNull { item ->
+                    val videoId = item.videoId ?: return@mapNotNull null
+                    val song = Song(
+                        videoId = videoId,
+                        title = item.title,
+                        artist = InnertubeParser.artistFromSubtitle(item.subtitle),
+                        thumbnailUrl = item.thumbnailUrl,
+                        albumId = item.browseId,
+                        playbackSourceType = com.music.vibe.data.model.PlaybackSourceType.PODCASTS,
+                    )
+                    PodcastEpisodeItem(
+                        song = song,
+                        showBrowseId = item.browseId,
+                        showTitle = song.artist.ifBlank { shelf.title },
+                    )
+                }
+            }
+            val progressMap = HashMap<String, Float>()
+            val listenedSet = HashSet<String>()
+            rssEpisodes.forEach { ep ->
+                val vid = ep.song.videoId
+                MediaProgress.fraction(vid)?.let { progressMap[vid] = it }
+                if (MediaProgress.isListened(vid)) listenedSet += vid
+            }
+            val savedIds = PodcastLibrary.laterEpisodes().mapTo(HashSet()) { it.videoId }
+            val rankedRss = PodcastRecommender.rankLatestEpisodes(
+                episodes = rssEpisodes,
+                profile = profile,
+                progressByVideoId = progressMap,
+                listenedVideoIds = listenedSet,
+                savedVideoIds = savedIds,
+                limit = 24,
+            )
+            val combined = (ytmEpisodes.take(6) + rankedRss)
+                .distinctBy { it.song.videoId }
+                .take(24)
+                .map { it.withLivePlaybackState() }
+            if (combined.isNotEmpty()) {
+                _rawLatestPodcastEpisodes.value = combined
+            }
         }
     }
 
     private fun List<PodcastShelfCache.Shelf>.toHomeShelves(): List<HomeShelf> =
-        mapNotNull { shelf ->
-            shelf.shows.forEach { itunesShows[it.collectionId] = it }
-            val items = shelf.shows.map { it.toShelfItem() }
-            if (items.isEmpty()) null else HomeShelf(title = shelf.title, items = items)
-        }
-
-    private fun ItunesShow.toShelfItem(): ShelfItem = ShelfItem(
-        title = name,
-        subtitle = artist,
-        thumbnailUrl = artworkUrl,
-        videoId = null,
-        browseId = "itunes:$collectionId",
-    )
-
-    private fun ItunesShow.toPodcastBrowse(): SearchResult.Browse = SearchResult.Browse(
-        BrowseItem(
-            browseId = "itunes:$collectionId",
-            title = name,
-            subtitle = artist,
-            thumbnailUrl = artworkUrl,
-            type = BrowseType.PODCAST,
-        ),
-    )
+        toPodcastHomeShelves(itunesShows)
 
     fun loadExplore() {
         exploreLoadedOnce = true
@@ -3060,12 +3475,56 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // separate row to pick between.
                 val result = if (request.filter == SearchFilter.PODCASTS) {
                     runCatching {
-                        val shows = ItunesPodcasts.search(request.query, limit = 30)
-                        shows.forEach { itunesShows[it.collectionId] = it }
-                        YtMusicRepository.SearchPage(
-                            rows = shows.map { it.toPodcastBrowse() },
-                            continuation = null,
-                        )
+                        coroutineScope {
+                            val ytmDeferred = async {
+                                runCatching { YtMusicRepository.searchPodcasts(request.query).getOrNull() }.getOrNull().orEmpty()
+                            }
+                            val itunesDeferred = async {
+                                runCatching { ItunesPodcasts.search(request.query, limit = 25) }.getOrNull().orEmpty()
+                            }
+                            val ytmHits = ytmDeferred.await()
+                            val shows = itunesDeferred.await()
+                            shows.forEach { itunesShows[it.collectionId] = it }
+                            val rows = buildList {
+                                ytmHits.forEach { item ->
+                                    val vid = item.videoId
+                                    val bid = item.browseId
+                                    when {
+                                        vid != null -> add(
+                                            SearchResult.Track(
+                                                Song(
+                                                    videoId = vid,
+                                                    title = item.title,
+                                                    artist = item.subtitle,
+                                                    thumbnailUrl = item.thumbnailUrl,
+                                                    albumId = bid,
+                                                    playbackSourceType = com.music.vibe.data.model.PlaybackSourceType.PODCASTS,
+                                                ),
+                                            ),
+                                        )
+                                        bid != null -> add(
+                                            SearchResult.Browse(
+                                                BrowseItem(
+                                                    browseId = bid,
+                                                    title = item.title,
+                                                    subtitle = item.subtitle,
+                                                    thumbnailUrl = item.thumbnailUrl,
+                                                    type = BrowseType.PODCAST,
+                                                ),
+                                            ),
+                                        )
+                                    }
+                                }
+                                shows.forEach { add(it.toPodcastBrowse()) }
+                            }.distinctBy {
+                                when (it) {
+                                    is SearchResult.TopTrack -> "v:${it.song.videoId}"
+                                    is SearchResult.Track -> "v:${it.song.videoId}"
+                                    is SearchResult.Browse -> "b:${it.item.browseId}"
+                                }
+                            }
+                            YtMusicRepository.SearchPage(rows = rows, continuation = null)
+                        }
                     }
                 } else {
                     YtMusicRepository.searchPage(request.query, request.filter)
@@ -3319,6 +3778,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          * Default YouTube Music mood/activity filter chips shown at the top of
          * the Home screen before or when the server response omits `chipCloudRenderer`.
          */
+        internal const val PODCAST_FILTER_NEW_EPISODES = "podcast_filter:new_episodes"
+        internal const val PODCAST_FILTER_SAVED = "podcast_filter:saved"
+        internal const val PODCAST_FILTER_SHOWS = "podcast_filter:shows"
+        internal const val PODCAST_CAT_CHIP_PREFIX = "podcast_cat:"
+
         internal val DEFAULT_HOME_CHIPS = listOf(
             HomeChip(title = "Focus", browseId = "FEmusic_moods_and_genres"),
             HomeChip(title = "Workout", browseId = "FEmusic_moods_and_genres"),
@@ -3764,16 +4228,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun SpotifyTrack.asPendingSong() = Song(
-        videoId = SPOTIFY_PENDING_PREFIX + id,
-        title = title,
-        artist = artist,
-        thumbnailUrl = imageUrl,
-        durationText = durationMs.takeIf { it > 0 }?.let { ms ->
-            "%d:%02d".format(ms / 60000, ms / 1000 % 60)
-        },
-        albumName = album,
-    )
+    private fun SpotifyTrack.asPendingSong(): Song =
+        toPendingSong()
 
     fun reloadLocalDetail(browseId: String) {
         viewModelScope.launch {
@@ -3920,10 +4376,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * page carries it once — so rows arrive with no artwork and stay blank
      * through to the queue and the notification. Fall back to the page's.
      */
-    private fun List<Song>.withArtwork(fallback: String?): List<Song> {
-        if (fallback == null) return this
-        return map { if (it.thumbnailUrl == null) it.copy(thumbnailUrl = fallback) else it }
-    }
+    private fun List<Song>.withArtwork(fallback: String?): List<Song> =
+        withArtworkFallback(fallback)
 
     /**
      * Home and Explore cards don't say what they point at, and an artist

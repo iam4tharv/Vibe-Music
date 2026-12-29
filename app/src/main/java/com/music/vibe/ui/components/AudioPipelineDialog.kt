@@ -109,14 +109,30 @@ private fun bitExactVerdict(
     loudnessActive: Boolean,
     eqActive: Boolean,
     spatialActive: Boolean,
+    strictMode: Boolean = false,
+    badgeState: com.music.vibe.playback.audio.BitPerfectBadgeState = com.music.vibe.playback.audio.BitPerfectBadgeState.OFF,
+    wideningMode: com.music.vibe.playback.audio.PcmHashVerifier.WideningMode = com.music.vibe.playback.audio.PcmHashVerifier.WideningMode.EXACT,
+    isIsochronousUsb: Boolean = false,
+    bitPerfectMixerActive: Boolean = false,
 ): String = when {
-    // Not a fault to fix: there is no DSD output path (native DSD or DoP)
-    // here, so the PCM conversion is a deviation every DSD track carries,
-    // whatever the stages after it do.
     dsd -> "No — DSD converted to PCM"
     loudnessActive -> "No — loudness normalization"
     eqActive -> "No — equalizer"
     spatialActive -> "No — spatial audio"
+    wideningMode == com.music.vibe.playback.audio.PcmHashVerifier.WideningMode.LOSSLESS_MSB_ZERO_PAD ->
+        "Lossless MSB zero-pad (integer widened, non-identical byte layout)"
+    strictMode && badgeState == com.music.vibe.playback.audio.BitPerfectBadgeState.VERIFIED_BIT_PERFECT -> {
+        val route = when {
+            isIsochronousUsb -> "USB Isoc"
+            bitPerfectMixerActive -> "Android 14+ Bit-Perfect Mixer"
+            else -> outputExactDetail ?: "direct bypass"
+        }
+        "Yes — verified ($route)"
+    }
+    strictMode && badgeState == com.music.vibe.playback.audio.BitPerfectBadgeState.APP_EXACT_OS_FALLBACK ->
+        "App exact · OS fallback (${outputExactDetail ?: "shared mixer"})"
+    strictMode && badgeState == com.music.vibe.playback.audio.BitPerfectBadgeState.MISMATCH_OR_INTERRUPTED ->
+        "No — mismatch or lock interrupted"
     outputExact -> "Yes${outputExactDetail?.let { " ($it)" }.orEmpty()}"
     else -> "No — ${outputExactDetail ?: "converted downstream"}"
 }
@@ -270,6 +286,10 @@ fun AudioPipelineDialog(
                     checked = highFidelityOutput,
                     onCheckedChange = AppSettings::setHighFidelityOutput,
                 )
+            }
+
+            if (outputStatus.badgeState != com.music.vibe.playback.audio.BitPerfectBadgeState.OFF) {
+                BitPerfectVerdictBanner(outputStatus = outputStatus)
             }
 
             if (outputStatus.isUsb) {
@@ -500,6 +520,11 @@ fun AudioPipelineDialog(
                         loudnessActive = !highFidelityOutput && loudnessNormalization && outputStatus.loudnessGainDb != null,
                         eqActive = !highFidelityOutput && eqEnabled,
                         spatialActive = !highFidelityOutput && spatialAudio,
+                        strictMode = highFidelityOutput,
+                        badgeState = outputStatus.badgeState,
+                        wideningMode = outputStatus.pcmVerification.wideningMode,
+                        isIsochronousUsb = outputStatus.isIsochronousUsbActive,
+                        bitPerfectMixerActive = outputStatus.bitPerfectMixerActive,
                     ),
                 )
             }
@@ -606,6 +631,9 @@ fun AudioPipelineDialog(
                     PipelineRow("Fallback", fallbackText)
                 }
             }
+
+            PipelineRule(Modifier.padding(horizontal = 16.dp))
+            BitPerfectVerifierSection(outputStatus = outputStatus)
         }
     }
 }

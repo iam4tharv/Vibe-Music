@@ -96,6 +96,15 @@ class LoudnessProcessor {
         trimTarget = value.coerceIn(MIN_TRIM, 1f)
     }
 
+    /** Immediately restores unity gain, unity trim, and un-limited headroom without gliding. */
+    fun bypassImmediately() {
+        trimTarget = 1f
+        currentGain = 1f
+        currentTrim = 1f
+        reduction = 1f
+        snap = true
+    }
+
     fun onStreamBoundary() {
         nextMediaId?.let { mediaId = it }
         snap = true

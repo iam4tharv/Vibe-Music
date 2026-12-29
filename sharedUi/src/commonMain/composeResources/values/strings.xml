@@ -235,4 +235,26 @@
     <string name="podcast_episodes_empty">No episodes in this feed.</string>
     <string name="resume">Resume</string>
     <string name="listened">Listened</string>
+    <string name="continue_listening">Continue listening</string>
+    <string name="liked_podcasts">Liked podcasts</string>
+    <string name="episodes_for_later">Episodes for later</string>
+    <string name="podcasts_chip_all">All</string>
+    <string name="podcasts_chip_new_episodes">New episodes</string>
+    <string name="podcasts_chip_saved">Saved</string>
+    <string name="podcasts_chip_shows">Shows</string>
+    <string name="podcasts_new_episodes">New episodes</string>
+    <string name="podcasts_recommended">Recommended</string>
+    <string name="podcasts_more_like_show">Because you listen to %1$s</string>
+    <string name="podcasts_follow">Follow</string>
+    <string name="podcasts_following">Following</string>
+    <string name="podcasts_play_latest">Play latest</string>
+    <string name="podcasts_save_episode">Save for later</string>
+    <string name="podcasts_saved_episode">Saved</string>
+    <string name="podcasts_play_episode">Play</string>
+    <string name="podcasts_saved_empty">No saved episodes yet. Tap the bookmark on any episode to save it for later.</string>
+    <string name="podcasts_new_episodes_empty">Follow shows or listen to episodes to see new releases here.</string>
+    <string name="podcasts_your_shows_empty">Follow podcasts to build your library of shows.</string>
+    <string name="podcasts_episode_count">%1$d episodes</string>
+    <string name="podcasts_open_show">Go to show</string>
+    <string name="podcasts_popular_episodes">Popular episodes</string>
 </resources>

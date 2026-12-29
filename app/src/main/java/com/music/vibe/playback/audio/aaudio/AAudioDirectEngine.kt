@@ -2,12 +2,15 @@ package com.music.vibe.playback.audio.aaudio
 
 import android.content.Context
 import com.music.vibe.playback.audio.AudioNativeBridge
+import com.music.vibe.playback.audio.PcmEncoding
+import java.nio.ByteBuffer
 
 /**
  * Kotlin facade over the unified native C++ AAudio Engine (`vibe_aaudio` via [AudioNativeBridge]).
  *
  * Ensures a single coordinated native engine instance without duplicate JNI symbol tables or
- * competing exclusive AAudio streams.
+ * competing exclusive AAudio streams, supporting exact integer PCM (`I16`, `I24_PACKED`, `I32`)
+ * as well as `Float32`.
  */
 object AAudioDirectEngine {
 
@@ -20,6 +23,9 @@ object AAudioDirectEngine {
     val activeSampleRate: Int
         get() = AudioNativeBridge.getSampleRate()
 
+    val activeFormatCode: Int
+        get() = AudioNativeBridge.getFormatCode()
+
     val activeFramesPerBurst: Int
         get() = AudioNativeBridge.getFramesPerBurst()
 
@@ -29,25 +35,31 @@ object AAudioDirectEngine {
     val hardwareFramesPerBurst: Int
         get() = AudioNativeBridge.hardwareFramesPerBurst
 
-    /**
-     * Queries hardware optimal sample rate and buffer burst size from [android.media.AudioManager]
-     * to prevent Android AudioFlinger software resampling.
-     */
     fun queryHardwareParams(context: Context) {
         AudioNativeBridge.queryHardwareParams(context)
     }
 
-    /**
-     * Opens an exclusive, low-latency AAudio stream matching the desired or hardware sample rate.
-     */
     @Synchronized
-    fun open(sampleRate: Int = hardwareNativeSampleRate, channelCount: Int = 2): Boolean {
-        return AudioNativeBridge.initStream(
+    fun open(sampleRate: Int = hardwareNativeSampleRate, channelCount: Int = 2): Boolean =
+        AudioNativeBridge.initStream(
             sampleRate = sampleRate,
             channelCount = channelCount,
             framesPerBurst = hardwareFramesPerBurst,
         )
-    }
+
+    @Synchronized
+    fun openStrictPcm(
+        sampleRate: Int,
+        channelCount: Int,
+        encoding: PcmEncoding,
+        requireExclusive: Boolean = true,
+    ): Boolean = AudioNativeBridge.initPcmStream(
+        sampleRate = sampleRate,
+        channelCount = channelCount,
+        framesPerBurst = hardwareFramesPerBurst,
+        encoding = encoding,
+        requireExclusive = requireExclusive,
+    )
 
     @Synchronized
     fun start(): Boolean = AudioNativeBridge.start()
@@ -66,9 +78,14 @@ object AAudioDirectEngine {
         AudioNativeBridge.close()
     }
 
-    fun write(floatData: FloatArray, offset: Int, numFrames: Int, timeoutNs: Long = 100_000_000L): Int {
-        return AudioNativeBridge.write(floatData, offset, numFrames, timeoutNs)
-    }
+    fun write(floatData: FloatArray, offset: Int, numFrames: Int, timeoutNs: Long = 100_000_000L): Int =
+        AudioNativeBridge.write(floatData, offset, numFrames, timeoutNs)
+
+    fun writeDirectBuffer(
+        directBuffer: ByteBuffer,
+        numFrames: Int,
+        timeoutNs: Long = 100_000_000L,
+    ): Int = AudioNativeBridge.writeDirectBuffer(directBuffer, numFrames, timeoutNs)
 
     fun getXRunCount(): Int = AudioNativeBridge.getXRunCount()
 }

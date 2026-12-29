@@ -116,6 +116,8 @@ object PodcastLibrary {
                 .put("artist", show.artist)
                 .put("artwork", show.artworkUrl ?: "")
                 .put("feedUrl", show.feedUrl)
+                .put("genre", show.genre ?: "")
+                .put("trackCount", show.trackCount)
         }
         save()
     }
@@ -125,6 +127,21 @@ object PodcastLibrary {
 
     @Synchronized
     fun likedShows(): List<JSONObject> = liked.values.toList().reversed()
+
+    @Synchronized
+    fun likedItunesShows(): List<ItunesShow> = liked.values.toList().reversed().mapNotNull { o ->
+        val id = o.optString("collectionId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val name = o.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        ItunesShow(
+            collectionId = id,
+            name = name,
+            artist = o.optString("artist"),
+            artworkUrl = o.optString("artwork").takeIf { it.isNotBlank() },
+            feedUrl = o.optString("feedUrl"),
+            genre = o.optString("genre").takeIf { it.isNotBlank() },
+            trackCount = o.optInt("trackCount"),
+        )
+    }
 
     // --- episodes for later ---
     @Synchronized
@@ -141,14 +158,7 @@ object PodcastLibrary {
     fun isEpisodeLater(url: String): Boolean = later.containsKey(url)
 
     @Synchronized
-    fun laterEpisodes(): List<Song> = later.values.map {
-        Song(
-            videoId = it.optString("url"),
-            title = it.optString("title"),
-            artist = it.optString("show"),
-            thumbnailUrl = it.optString("artwork").takeIf { s -> s.isNotBlank() },
-        )
-    }
+    fun laterEpisodes(): List<Song> = later.values.toList().reversed().map { it.toStoredEpisodeSong() }
 
     /** Take one episode out of "Episodes for later", leaving the rest alone. */
     @Synchronized
@@ -175,8 +185,9 @@ object PodcastLibrary {
             likedEps.remove(song.videoId)
             later.remove(song.videoId)
         } else {
-            likedEps[song.videoId] = episodeRecord(song)
-            later[song.videoId] = episodeRecord(song)
+            val record = episodeRecord(song)
+            likedEps[song.videoId] = record
+            later[song.videoId] = record
         }
         save()
     }
@@ -185,12 +196,23 @@ object PodcastLibrary {
     fun isEpisodeLiked(url: String): Boolean = likedEps.containsKey(url)
 
     @Synchronized
-    fun likedEpisodes(): List<Song> = likedEps.values.map {
-        Song(
-            videoId = it.optString("url"),
-            title = it.optString("title"),
-            artist = it.optString("show"),
-            thumbnailUrl = it.optString("artwork").takeIf { s -> s.isNotBlank() },
+    fun likedEpisodes(): List<Song> = likedEps.values.toList().reversed().map { it.toStoredEpisodeSong() }
+
+    private fun JSONObject.toStoredEpisodeSong(): Song {
+        val videoUrl = optString("podcastVideoUrl").takeIf { it.isNotBlank() }
+        val isVid = optBoolean("isVideo", videoUrl != null)
+        return Song(
+            videoId = optString("url"),
+            title = optString("title"),
+            artist = optString("show"),
+            thumbnailUrl = optString("artwork").takeIf { s -> s.isNotBlank() },
+            durationText = optString("durationText").takeIf { s -> s.isNotBlank() },
+            publishedDate = optString("publishedDate").takeIf { s -> s.isNotBlank() },
+            albumId = optString("albumId").takeIf { s -> s.isNotBlank() },
+            albumName = optString("albumName").takeIf { s -> s.isNotBlank() },
+            isVideo = isVid,
+            isVideoOrigin = isVid,
+            podcastVideoUrl = videoUrl,
         )
     }
 
@@ -199,15 +221,31 @@ object PodcastLibrary {
         .put("title", song.title)
         .put("show", song.artist)
         .put("artwork", song.thumbnailUrl ?: "")
+        .put("durationText", song.durationText ?: "")
+        .put("publishedDate", song.publishedDate ?: "")
+        .put("albumId", song.albumId ?: "")
+        .put("albumName", song.albumName ?: "")
+        .put("podcastVideoUrl", song.podcastVideoUrl ?: "")
+        .put("isVideo", song.isVideoOrigin)
 
     // --- recent shows (Continue) ---
     @Synchronized
-    fun recordRecentShow(collectionId: String, name: String, artwork: String?, feedUrl: String? = null) {
+    fun recordRecentShow(
+        collectionId: String,
+        name: String,
+        artwork: String?,
+        feedUrl: String? = null,
+        artist: String = "",
+        genre: String? = null,
+    ) {
         if (collectionId.isBlank()) return
+        val existing = recent[collectionId]
         recent.remove(collectionId)
         recent[collectionId] = JSONObject()
             .put("collectionId", collectionId)
             .put("name", name)
+            .put("artist", artist.ifBlank { existing?.optString("artist").orEmpty() })
+            .put("genre", genre ?: existing?.optString("genre").orEmpty())
             .put("artwork", artwork ?: "")
             .put("feedUrl", feedUrl ?: "")
             .put("lastPlayedMs", System.currentTimeMillis())
@@ -232,6 +270,10 @@ object PodcastLibrary {
             .put("artwork", artwork ?: "")
             .put("collectionId", collectionId)
             .put("feedUrl", feedUrl ?: "")
+            .put("durationText", song.durationText ?: "")
+            .put("publishedDate", song.publishedDate ?: "")
+            .put("podcastVideoUrl", song.podcastVideoUrl ?: "")
+            .put("isVideo", song.isVideoOrigin)
             .put("lastPlayedMs", System.currentTimeMillis())
         while (recentEps.size > RECENT_EP_CAP) {
             val eldest = recentEps.entries.minByOrNull { it.value.optLong("lastPlayedMs") }?.key

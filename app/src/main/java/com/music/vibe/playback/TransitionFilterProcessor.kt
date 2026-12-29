@@ -164,6 +164,21 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     }
 
     /**
+     * Immediately parks both filters at full bypass (OPEN_HZ / OFF_HZ), clears integrator
+     * state, and cuts any ringing echo tail so strict Bit-Perfect mode has zero lingering filtering.
+     */
+    fun bypassImmediately() {
+        targetLowPassHz = OPEN_HZ
+        currentLowPassHz = OPEN_HZ
+        targetHighPassHz = OFF_HZ
+        currentHighPassHz = OFF_HZ
+        lowState.fill(0.0)
+        highState.fill(0.0)
+        filterStateDirty = false
+        parkEcho()
+    }
+
+    /**
      * Configures the Float32 DSP engine for [sampleRate] and [channelCount].
      */
     fun configure(sampleRate: Int, channelCount: Int) {

@@ -561,6 +561,8 @@ object Innertube {
 
     private fun isCacheableBrowse(browseId: String): Boolean =
         browseId == "FEmusic_home" ||
+            browseId == "FEmusic_podcasts" ||
+            browseId == "FEmusic_non_music_audio_list" ||
             browseId == "FEmusic_explore" ||
             browseId == "FEmusic_charts" ||
             browseId == "FEmusic_moods_and_genres" ||

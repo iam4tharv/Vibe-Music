@@ -732,4 +732,67 @@ object VibeMusicIcons {
             }
         }.build()
     }
+
+    /** Ribbon bookmark for saving podcast episodes for later. */
+    val Bookmark: ImageVector by lazy { bookmark("bc_bookmark", filled = false) }
+
+    val BookmarkFilled: ImageVector by lazy { bookmark("bc_bookmark_filled", filled = true) }
+
+    private fun bookmark(name: String, filled: Boolean): ImageVector =
+        ImageVector.Builder(
+            name = name,
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke,
+                strokeLineWidth = STROKE,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                fill = if (filled) stroke else null,
+            ) {
+                moveTo(6.4f, 4.4f)
+                lineTo(17.6f, 4.4f)
+                arcToRelative(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 1.6f, 1.6f)
+                lineTo(19.2f, 19.8f)
+                lineTo(12f, 15.2f)
+                lineTo(4.8f, 19.8f)
+                lineTo(4.8f, 6f)
+                arcToRelative(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 1.6f, -1.6f)
+                close()
+            }
+        }.build()
+
+    /** Small camera/video frame glyph indicating a video podcast episode. */
+    val VideoEpisode: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_video_episode",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke,
+                strokeLineWidth = STROKE,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5.2f, 6.4f)
+                lineTo(18.8f, 6.4f)
+                arcToRelative(2.2f, 2.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 2.2f, 2.2f)
+                lineTo(21f, 15.4f)
+                arcToRelative(2.2f, 2.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, -2.2f, 2.2f)
+                lineTo(5.2f, 17.6f)
+                arcToRelative(2.2f, 2.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, -2.2f, -2.2f)
+                lineTo(3f, 8.6f)
+                arcToRelative(2.2f, 2.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 2.2f, -2.2f)
+                close()
+            }
+            path(fill = stroke) {
+                moveTo(10.2f, 9.6f)
+                lineTo(15.2f, 12f)
+                lineTo(10.2f, 14.4f)
+                close()
+            }
+        }.build()
+    }
 }

@@ -61,7 +61,9 @@ class BitPerfectAudioTrackSink(
     private var virtualDeviceId: Int = C.INDEX_UNSET
     private var preferredDevice: AudioDeviceInfo? = null
     private var auxEffectInfo: AuxEffectInfo = AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f)
+    private var appliedAuxEffectInfo: AuxEffectInfo? = null
     private var volume: Float = 1f
+    private var appliedVolume: Float? = null
     private var playbackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
     private var skipSilenceEnabled: Boolean = false
     private var outputStreamOffsetUs: Long = 0L
@@ -358,6 +360,8 @@ class BitPerfectAudioTrackSink(
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) {
         this.auxEffectInfo = auxEffectInfo
         val output = activeOutput ?: return
+        if (appliedAuxEffectInfo == auxEffectInfo) return
+        appliedAuxEffectInfo = auxEffectInfo
         if (auxEffectInfo.effectId != AuxEffectInfo.NO_AUX_EFFECT_ID) {
             output.attachAuxEffect(auxEffectInfo.effectId)
             output.setAuxEffectSendLevel(auxEffectInfo.sendLevel)
@@ -399,7 +403,10 @@ class BitPerfectAudioTrackSink(
 
     override fun setVolume(volume: Float) {
         this.volume = volume
-        activeOutput?.setVolume(volume)
+        val output = activeOutput ?: return
+        if (appliedVolume == volume) return
+        appliedVolume = volume
+        output.setVolume(volume)
     }
 
     override fun flush() {
@@ -430,6 +437,8 @@ class BitPerfectAudioTrackSink(
     private fun releaseActiveOutput() {
         val output = activeOutput ?: return
         activeOutput = null
+        appliedVolume = null
+        appliedAuxEffectInfo = null
         output.removeListener(outputListener)
         val releasedTrackConfig = activeTrackConfig
         activeTrackConfig = null
@@ -486,6 +495,7 @@ class BitPerfectAudioTrackSink(
 
     private fun applyRuntimeProperties(output: AudioOutput) {
         output.setVolume(volume)
+        appliedVolume = volume
         output.setPreferredDevice(preferredDevice)
         playerId?.let { output.setPlayerId(it) }
         if (configuredOutputConfig?.usePlaybackParameters == true) {
@@ -494,6 +504,9 @@ class BitPerfectAudioTrackSink(
         if (auxEffectInfo.effectId != AuxEffectInfo.NO_AUX_EFFECT_ID) {
             output.attachAuxEffect(auxEffectInfo.effectId)
             output.setAuxEffectSendLevel(auxEffectInfo.sendLevel)
+            appliedAuxEffectInfo = auxEffectInfo
+        } else {
+            appliedAuxEffectInfo = auxEffectInfo
         }
     }
 

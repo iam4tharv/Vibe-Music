@@ -56,6 +56,15 @@ import com.music.vibe.ui.haptics.rememberHaptics
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.delay
 import java.util.Locale
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ripple
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
@@ -138,15 +147,25 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
     val haptics = rememberHaptics()
     val outputFormat by PlayerPlatform.host.outputFormat.collectAsStateWithLifecycle()
     val subtitle = outputFormat.summary
+    val badgeTier = outputFormat.badgeTier
+    val badgeLabel = outputFormat.badgeLabel
+    val rowDescription = if (badgeTier != BitPerfectBadgeTier.OFF && badgeLabel.isNotBlank()) {
+        "${stringResource(Res.string.audio_pipeline)}, $subtitle, $badgeLabel"
+    } else {
+        "${stringResource(Res.string.audio_pipeline)}, $subtitle"
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clip(ROW_SHAPE)
             .background(Color.White.copy(alpha = 0.05f))
+            .testTag("audio_pipeline_row")
+            .semantics { contentDescription = rowDescription }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+                indication = ripple(color = Color.White.copy(alpha = 0.2f)),
             ) {
                 haptics.play(Haptic.Select)
                 onClick()
@@ -186,11 +205,66 @@ private fun AudioPipelineRow(onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (badgeTier != BitPerfectBadgeTier.OFF && badgeLabel.isNotBlank()) {
+            Spacer(Modifier.width(8.dp))
+            LiveSignalPathBadge(tier = badgeTier, label = badgeLabel)
+        }
+        Spacer(Modifier.width(6.dp))
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
             tint = Color.White.copy(alpha = 0.55f),
             modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+internal fun LiveSignalPathBadge(
+    tier: BitPerfectBadgeTier,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val targetAccent = when (tier) {
+        BitPerfectBadgeTier.VERIFIED -> Color(0xFF34D399)
+        BitPerfectBadgeTier.OS_FALLBACK -> Color(0xFFFBBF24)
+        BitPerfectBadgeTier.MISMATCH -> Color(0xFFF87171)
+        BitPerfectBadgeTier.OFF -> Color.Transparent
+    }
+    val accent by animateColorAsState(
+        targetValue = targetAccent,
+        animationSpec = spring(),
+        label = "signalPathBadgeAccent",
+    )
+    val bg by animateColorAsState(
+        targetValue = targetAccent.copy(alpha = 0.16f),
+        animationSpec = spring(),
+        label = "signalPathBadgeBg",
+    )
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .testTag("signal_path_badge")
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accent),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

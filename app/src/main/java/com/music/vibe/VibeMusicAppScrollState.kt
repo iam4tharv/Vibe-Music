@@ -110,7 +110,7 @@ internal fun rememberVibeMusicScrollAndChromeState(
 
     LaunchedEffect(currentFeed) {
         if (currentFeed == MainViewModel.Feed.HOME) viewModel.onHomeShown()
-        if (currentFeed == MainViewModel.Feed.PODCASTS) viewModel.ensurePodcastsLoaded()
+        if (currentFeed == MainViewModel.Feed.PODCASTS) viewModel.onPodcastsShown()
         if (currentFeed == MainViewModel.Feed.LIBRARY) viewModel.onLibraryShown()
     }
 

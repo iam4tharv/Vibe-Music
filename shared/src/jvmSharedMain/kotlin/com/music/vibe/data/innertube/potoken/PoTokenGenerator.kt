@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -192,6 +193,7 @@ class PoTokenGenerator(
             }
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun getOrStartSessionInit(
         sessionId: String,
         forceRecreate: Boolean,

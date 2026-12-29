@@ -3,6 +3,7 @@ package com.music.vibe.ui.replay
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,8 +44,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import java.util.Locale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -180,7 +184,12 @@ fun ReplayScreen(
                         )
                     }
                     item("open") {
-                        ReplayActionRow(VibeMusicIcons.Play, stringResource(R.string.play_your_replay), dark) {
+                        ReplayActionRow(
+                            icon = VibeMusicIcons.Play,
+                            label = stringResource(R.string.play_your_replay),
+                            dark = dark,
+                            testTag = "replay_play_story_button",
+                        ) {
                             onOpenStory(ReplayStoryPage.INTRO)
                         }
                     }
@@ -236,10 +245,11 @@ fun ReplayScreen(
                     item("habits") { Habits(summary, dark) }
                     item("share") {
                         ReplayActionRow(
-                            Icons.Rounded.IosShare,
-                            stringResource(R.string.share_my_replay),
-                            dark,
-                            onShare,
+                            icon = Icons.Rounded.IosShare,
+                            label = stringResource(R.string.share_my_replay),
+                            dark = dark,
+                            testTag = "replay_share_button",
+                            onClick = onShare,
                         )
                     }
                 }
@@ -288,29 +298,46 @@ private fun PeriodPicker(selected: ReplayPeriod, onSelect: (ReplayPeriod) -> Uni
     val textColor = if (dark) Color.White else Color.Black
     Row(
         Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(CircleShape)
             .background(textColor.copy(alpha = 0.10f))
+            .border(0.75.dp, textColor.copy(alpha = 0.12f), CircleShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         ReplayPeriod.entries.forEach { period ->
             val active = period == selected
             val background by animateColorAsState(
-                if (active) textColor.copy(alpha = 0.92f) else Color.Transparent,
-                tween(160),
+                if (active) textColor.copy(alpha = 0.94f) else Color.Transparent,
+                tween(180),
                 label = "periodChip",
             )
-            Text(
-                text = period.localizedChip(context),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.W700,
-                color = if (active) if (dark) Color.Black else Color.White else textColor.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(background)
-                    .clickable { onSelect(period) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            val contentColor by animateColorAsState(
+                if (active) {
+                    if (dark) Color.Black else Color.White
+                } else {
+                    textColor.copy(alpha = 0.78f)
+                },
+                tween(180),
+                label = "periodChipText",
             )
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .background(background)
+                    .testTag("replay_period_${period.name.lowercase(Locale.ROOT)}")
+                    .clickable { onSelect(period) }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = period.localizedChip(context),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.W700,
+                    color = contentColor,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -379,14 +406,24 @@ private fun replayChartIndex(summary: ReplaySummary, page: ReplayStoryPage): Int
  * it was the loudest thing there and read like one.
  */
 @Composable
-private fun ReplayActionRow(icon: ImageVector, label: String, dark: Boolean, onClick: () -> Unit) {
+private fun ReplayActionRow(
+    icon: ImageVector,
+    label: String,
+    dark: Boolean,
+    testTag: String? = null,
+    onClick: () -> Unit,
+) {
     val textColor = if (dark) Color.White else Color.Black
+    val shape = RoundedCornerShape(18.dp)
     Row(
         Modifier
             .padding(horizontal = PAGE_GUTTER + 4.dp, vertical = 18.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 52.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .clip(shape)
             .background(textColor.copy(alpha = 0.12f))
+            .border(0.75.dp, textColor.copy(alpha = 0.14f), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -401,13 +438,14 @@ private fun ReplayActionRow(icon: ImageVector, label: String, dark: Boolean, onC
         Text(
             text = label,
             style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.W600,
             color = textColor,
             modifier = Modifier.weight(1f),
         )
         Icon(
             imageVector = VibeMusicIcons.ChevronRight,
             contentDescription = null,
-            tint = textColor.copy(alpha = 0.5f),
+            tint = textColor.copy(alpha = 0.56f),
             modifier = Modifier.size(16.dp),
         )
     }
@@ -453,11 +491,27 @@ private fun ReplayChartRow(row: ReplayRow, circular: Boolean, dark: Boolean, onC
     val textColor = if (dark) Color.White else Color.Black
     val textVariant = if (dark) Color.White.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.55f)
     val shape = if (circular) CircleShape else RoundedCornerShape(6.dp)
+    val isTop = row.rank == 1
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .then(
+                if (isTop) {
+                    Modifier
+                        .padding(horizontal = PAGE_GUTTER)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(textColor.copy(alpha = 0.08f))
+                        .border(0.5.dp, textColor.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = PAGE_GUTTER + 4.dp, vertical = 7.dp),
+            .padding(
+                horizontal = if (isTop) 10.dp else PAGE_GUTTER + 4.dp,
+                vertical = 7.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RankBadge(row.rank, AccentRed)
@@ -476,7 +530,7 @@ private fun ReplayChartRow(row: ReplayRow, circular: Boolean, dark: Boolean, onC
             Text(
                 text = row.title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.W600,
+                fontWeight = if (isTop) FontWeight.W700 else FontWeight.W600,
                 color = textColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -491,11 +545,28 @@ private fun ReplayChartRow(row: ReplayRow, circular: Boolean, dark: Boolean, onC
             )
         }
         if (row.plays > 0) {
-            Text(
-                text = row.plays.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                color = textColor.copy(alpha = 0.45f),
-            )
+            Box(
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(CircleShape)
+                    .background(if (isTop) AccentRed.copy(alpha = 0.18f) else textColor.copy(alpha = 0.09f))
+                    .border(
+                        width = 0.5.dp,
+                        color = if (isTop) AccentRed.copy(alpha = 0.32f) else textColor.copy(alpha = 0.10f),
+                        shape = CircleShape,
+                    )
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = row.plays.toString(),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.W700,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = if (isTop) AccentRed else textColor.copy(alpha = 0.80f),
+                )
+            }
         }
     }
 }
@@ -546,23 +617,25 @@ private fun SectionTitleInline(text: String, dark: Boolean) {
 @Composable
 private fun StatTile(label: String, value: String, dark: Boolean, modifier: Modifier = Modifier) {
     val textColor = if (dark) Color.White else Color.Black
+    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(shape)
             .background(textColor.copy(alpha = 0.09f))
-            .padding(vertical = 14.dp),
+            .border(0.75.dp, textColor.copy(alpha = 0.10f), shape)
+            .padding(vertical = 14.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = value,
-            style = MaterialTheme.typography.headlineMedium,
+            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.W800,
             color = textColor,
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = textColor.copy(alpha = 0.55f),
+            color = textColor.copy(alpha = 0.58f),
             letterSpacing = 1.sp,
         )
     }

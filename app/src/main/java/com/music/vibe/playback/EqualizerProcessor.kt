@@ -104,6 +104,13 @@ class EqualizerProcessor : BaseAudioProcessor() {
         target = if (enabled) Tuning(curve, balance.coerceIn(-1f, 1f)) else Tuning.OFF
     }
 
+    /** Immediately zeroes all EQ bands, preamp, balance, and filter states without gliding. */
+    fun bypassImmediately() {
+        target = Tuning.OFF
+        snapToTarget()
+        clearRunningSlots()
+    }
+
     val isEnabled: Boolean
         get() = target !== Tuning.OFF || !isSettled(Tuning.OFF) || running.any { it }
 

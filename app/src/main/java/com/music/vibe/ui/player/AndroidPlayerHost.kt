@@ -226,7 +226,22 @@ private fun AudioOutputStatus.Snapshot.toOutputFormat(): OutputFormatUi {
         -> true
         else -> (actualSampleRateHz ?: 0) > 48_000
     }
-    return OutputFormatUi(summary = summary, carriesHiRes = carriesHiRes)
+    val (badgeTier, badgeLabel) = when (badgeState) {
+        com.music.vibe.playback.audio.BitPerfectBadgeState.VERIFIED_BIT_PERFECT ->
+            BitPerfectBadgeTier.VERIFIED to "Bit-Perfect"
+        com.music.vibe.playback.audio.BitPerfectBadgeState.APP_EXACT_OS_FALLBACK ->
+            BitPerfectBadgeTier.OS_FALLBACK to "OS Fallback"
+        com.music.vibe.playback.audio.BitPerfectBadgeState.MISMATCH_OR_INTERRUPTED ->
+            BitPerfectBadgeTier.MISMATCH to "Mismatch"
+        com.music.vibe.playback.audio.BitPerfectBadgeState.OFF ->
+            BitPerfectBadgeTier.OFF to ""
+    }
+    return OutputFormatUi(
+        summary = summary,
+        carriesHiRes = carriesHiRes,
+        badgeTier = badgeTier,
+        badgeLabel = badgeLabel,
+    )
 }
 
 private fun ListenTogether.State.toPartyUi() = PartyUi(

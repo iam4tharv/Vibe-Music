@@ -480,6 +480,28 @@ data class HomeFeed(
     val chips: List<HomeChip> = emptyList(),
 )
 
+/**
+ * Playable podcast episode card metadata used by YouTube Music-style
+ * Podcasts shelves ("Continue listening", "Latest episodes", "Episodes for later").
+ */
+data class PodcastEpisodeItem(
+    val song: Song,
+    val showBrowseId: String? = null,
+    val showTitle: String = song.artist,
+    val publishedEpochMs: Long? = null,
+    val progressFraction: Float = 0f,
+    val remainingMs: Long? = null,
+    val isListened: Boolean = false,
+    val isSaved: Boolean = false,
+)
+
+/** A parsed YouTube Music Podcasts landing page with topic filter chips and shelves. */
+data class PodcastFeedPage(
+    val shelves: List<HomeShelf>,
+    val chips: List<HomeChip> = emptyList(),
+    val continuation: String? = null,
+)
+
 /** One server-defined group of the buttons shown on Explore. */
 data class MoodGenreSection(
     val title: String,

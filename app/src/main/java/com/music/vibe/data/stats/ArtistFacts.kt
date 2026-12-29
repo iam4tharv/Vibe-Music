@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -54,11 +55,12 @@ import java.util.concurrent.TimeUnit
  *
  * The picture and the page come from a YouTube Music artist search, which this
  * app is already talking to constantly and which is therefore not worth a
- * setting. The genre comes from Last.fm's `artist.getTopTags`, which is a
- * different service and *is* a setting ([AppSettings.replayGenres]): it sends an
- * artist's name and nothing else — no track, no time, no id, no indication that
- * anything was played — and turned off, the genre chart simply isn't drawn while
- * every other chart is unaffected.
+ * setting. The genre comes from MusicBrainz (or Last.fm's `artist.getTopTags`
+ * when a Last.fm key is configured), which is a separate service and *is* a
+ * setting ([AppSettings.replayGenres]): it sends an artist's name and nothing
+ * else — no track, no time, no id, no indication that anything was played — and
+ * turned off, the genre chart simply isn't drawn while every other chart is
+ * unaffected.
  *
  * Both are asked once per artist and kept on this device for good, so the cost
  * is a couple of requests the first time somebody new turns up.
@@ -123,7 +125,7 @@ object ArtistFacts {
 
     /** Whether a genre chart can be drawn at all on this build and these settings. */
     val genresAvailable: Boolean
-        get() = AppSettings.replayGenres.value && BuildConfig.LASTFM_API_KEY.isNotBlank()
+        get() = AppSettings.replayGenres.value
 
     // ── Reading ─────────────────────────────────────────────────────────────
     //
@@ -229,13 +231,30 @@ object ArtistFacts {
     }
 
     private fun fetchGenres(name: String) {
+        val lastFmGenres = if (BuildConfig.LASTFM_API_KEY.isNotBlank()) {
+            fetchLastFmGenres(name)
+        } else {
+            null
+        }
+        val genres = if (!lastFmGenres.isNullOrEmpty()) {
+            lastFmGenres
+        } else {
+            fetchMusicBrainzGenres(name) ?: lastFmGenres ?: return
+        }
+
+        val entry = known[key(name)] ?: StoredArtist(key = key(name))
+        known[key(name)] = entry.copy(genres = genres, genresAt = System.currentTimeMillis())
+        dirty = true
+    }
+
+    private fun fetchLastFmGenres(name: String): List<String>? {
         val url = "https://ws.audioscrobbler.com/2.0/?method=artist.gettoptags" +
             "&artist=${Uri.encode(name)}" +
             "&api_key=${Uri.encode(BuildConfig.LASTFM_API_KEY)}" +
             "&autocorrect=1&format=json"
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         val body = Http.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return
+            if (!response.isSuccessful) return null
             response.body.string()
         }
 
@@ -245,16 +264,56 @@ object ArtistFacts {
                 ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content }
         }.getOrNull().orEmpty()
 
-        val genres = tags.asSequence()
-            .mapNotNull { canonical(it) }
-            .distinct()
-            .take(MAX_GENRES_PER_ARTIST)
-            .toList()
-
-        val entry = known[key(name)] ?: StoredArtist(key = key(name))
-        known[key(name)] = entry.copy(genres = genres, genresAt = System.currentTimeMillis())
-        dirty = true
+        return canonicalGenres(tags)
     }
+
+    private fun fetchMusicBrainzGenres(name: String): List<String>? {
+        val query = Uri.encode("artist:\"$name\"")
+        val url = "https://musicbrainz.org/ws/2/artist/?query=$query&fmt=json&limit=3"
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .build()
+        val body = Http.client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            response.body.string()
+        }
+        return parseMusicBrainzGenres(body, name)
+    }
+
+    internal fun parseMusicBrainzGenres(body: String, artistName: String): List<String> {
+        val artists = runCatching {
+            Json.parseToJsonElement(body).jsonObject["artists"]?.jsonArray
+        }.getOrNull().orEmpty()
+
+        val target = artists.firstOrNull { element ->
+            val obj = element.jsonObject
+            obj["name"]?.jsonPrimitive?.content?.equals(artistName.trim(), ignoreCase = true) == true
+        } ?: artists.firstOrNull { element ->
+            val score = element.jsonObject["score"]?.jsonPrimitive?.intOrNull ?: 0
+            score >= MUSICBRAINZ_MIN_SCORE
+        } ?: return emptyList()
+
+        val tags = target.jsonObject["tags"]?.jsonArray
+            ?.mapNotNull { tagElement ->
+                val tagObj = tagElement.jsonObject
+                val tagName = tagObj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val count = tagObj["count"]?.jsonPrimitive?.intOrNull ?: 0
+                tagName to count
+            }
+            ?.sortedByDescending { it.second }
+            ?.map { it.first }
+            .orEmpty()
+
+        return canonicalGenres(tags)
+    }
+
+    internal fun canonicalGenres(tags: List<String>): List<String> = tags.asSequence()
+        .mapNotNull { canonical(it) }
+        .distinct()
+        .take(MAX_GENRES_PER_ARTIST)
+        .toList()
 
     /**
      * A tag as a genre, or null if it isn't one.
@@ -319,7 +378,8 @@ object ArtistFacts {
 
     private const val TAG = "VibeMusicArtists"
     private const val FILE_NAME = "artist_facts.json"
-    private const val USER_AGENT = "VibeMusic/${BuildConfig.VERSION_NAME}"
+    private const val USER_AGENT = "VibeMusic/${BuildConfig.VERSION_NAME} (https://vibemusic.app)"
+    private const val MUSICBRAINZ_MIN_SCORE = 90
     private const val MAX_NAME_LENGTH = 120
     private const val MAX_GENRES_PER_ARTIST = 2
     private const val MAX_ARTISTS = 4_000

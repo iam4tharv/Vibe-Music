@@ -890,6 +890,13 @@ private fun VibeMusicTabPage(
         TAB_PODCASTS -> {
             val podcastsState by viewModel.podcasts.collectAsStateWithLifecycle()
             val podcastSections by viewModel.podcastSections.collectAsStateWithLifecycle()
+            val podcastChips by viewModel.podcastChips.collectAsStateWithLifecycle()
+            val selectedPodcastChip by viewModel.selectedPodcastChip.collectAsStateWithLifecycle()
+            val podcastLoadingMore by viewModel.podcastLoadingMore.collectAsStateWithLifecycle()
+            val podcastContinueItems by viewModel.podcastContinueItems.collectAsStateWithLifecycle()
+            val podcastLatestEpisodes by viewModel.podcastLatestEpisodes.collectAsStateWithLifecycle()
+            val podcastLaterItems by viewModel.podcastLaterItems.collectAsStateWithLifecycle()
+            val yourShowsShelf by viewModel.yourShowsShelf.collectAsStateWithLifecycle()
             val podcastQuery by viewModel.podcastQuery.collectAsStateWithLifecycle()
             val podcastSearchResults by viewModel.podcastSearchResults.collectAsStateWithLifecycle()
             val podcastContinueShelf by viewModel.podcastContinueShelf.collectAsStateWithLifecycle()
@@ -897,6 +904,15 @@ private fun VibeMusicTabPage(
             PodcastsScreen(
                 state = podcastsState,
                 sections = podcastSections,
+                chips = podcastChips,
+                selectedChip = selectedPodcastChip,
+                onChipClick = viewModel::selectPodcastChip,
+                continueEpisodes = podcastContinueItems,
+                latestEpisodes = podcastLatestEpisodes,
+                savedEpisodes = podcastLaterItems,
+                yourShows = yourShowsShelf,
+                currentSong = player.song,
+                isPlaying = player.isPlaying,
                 searchQuery = podcastQuery,
                 onSearchQueryChange = viewModel::onPodcastQueryChange,
                 searchResults = podcastSearchResults,
@@ -904,6 +920,20 @@ private fun VibeMusicTabPage(
                 likedShelf = podcastLikedShelf,
                 laterShelf = podcastLaterShelf,
                 listState = scrollState.podcastListState,
+                onEpisodeClick = { episodes, index, queueTitle ->
+                    val songs = episodes.map { it.song }
+                    val picked = songs.getOrNull(index) ?: return@PodcastsScreen
+                    viewModel.recordPodcastPlay(picked)
+                    val title = queueTitle.ifBlank { podcastsLabel }
+                    playback.playWithResume(
+                        songs,
+                        index,
+                        QueueSource(title, PlaybackSourceType.PODCASTS),
+                    )
+                },
+                onToggleSaveEpisode = viewModel::toggleEpisodeLater,
+                onEpisodeDownload = { song -> downloadActions.startDownload(listOf(song), null) },
+                onEpisodeMenu = { song -> uiState.openEpisodeMenu(song) },
                 onShowClick = { item ->
                     val videoId = item.videoId
                     val browseId = item.browseId
@@ -946,6 +976,24 @@ private fun VibeMusicTabPage(
                         )
                     }
                 },
+                onSectionMoreClick = { shelf ->
+                    val id = shelf.moreBrowseId ?: return@PodcastsScreen
+                    if (id.startsWith("itunes:")) {
+                        val collectionId = id.removePrefix("itunes:").takeIf { it.isNotBlank() }
+                        if (collectionId != null) {
+                            uiState.itunesPodcastId = collectionId
+                            viewModel.openItunesPodcast(collectionId)
+                        }
+                    } else {
+                        viewModel.openDetail(
+                            browseId = id,
+                            title = shelf.title,
+                            subtitle = shelf.subtitle,
+                            thumbnailUrl = shelf.items.firstOrNull()?.thumbnailUrl,
+                            type = BrowseType.PODCAST,
+                        )
+                    }
+                },
                 onOwnShelfItemLongPress = { item ->
                     val videoId = item.videoId
                     if (videoId != null) {
@@ -966,6 +1014,8 @@ private fun VibeMusicTabPage(
                     uiState.continueListeningQuery = ""
                     uiState.showContinueListening = true
                 },
+                onLoadMore = viewModel::loadMorePodcasts,
+                loadingMore = podcastLoadingMore,
                 onRetry = viewModel::loadPodcasts,
                 refreshing = MainViewModel.Feed.PODCASTS in refreshing,
                 onRefresh = { viewModel.refresh(MainViewModel.Feed.PODCASTS) },

@@ -16,6 +16,7 @@ import com.music.vibe.data.model.LikeStatus
 import com.music.vibe.data.model.MoodGenre
 import com.music.vibe.data.model.MoodGenreSection
 import com.music.vibe.data.model.PlaybackSourceType
+import com.music.vibe.data.model.PodcastFeedPage
 import com.music.vibe.data.model.SearchResult
 import com.music.vibe.data.model.ShelfItem
 import com.music.vibe.data.model.Song
@@ -170,12 +171,23 @@ object InnertubeParser {
 
         val subtitle = columns.getOrNull(1)
             .o("musicResponsiveListItemFlexColumnRenderer").o("text").runs()
+        val browseType = when {
+            "PODCAST" in pageType || browseId.startsWith("MPSP") -> BrowseType.PODCAST
+            "ALBUM" in pageType -> BrowseType.ALBUM
+            "ARTIST" in pageType -> BrowseType.ARTIST
+            "PLAYLIST" in pageType -> BrowseType.PLAYLIST
+            else -> BrowseType.OTHER
+        }
         // A playlist/album billed as a video chart/compilation — "N videos"
         // in the subtitle, or "video" right in the title, e.g. "Daily Top
         // Music Videos" — would have every row dropped by
         // parseResponsiveListItem anyway, so skip the dead-end card rather
-        // than link to an empty page.
-        if (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle)) return null
+        // than link to an empty page. Podcast shows remain valid.
+        if (browseType != BrowseType.PODCAST &&
+            (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle))
+        ) {
+            return null
+        }
 
         return BrowseItem(
             browseId = browseId,
@@ -183,12 +195,7 @@ object InnertubeParser {
             subtitle = subtitle,
             thumbnailUrl = renderer.o("thumbnail").o("musicThumbnailRenderer")
                 .o("thumbnail").a("thumbnails").best(),
-            type = when {
-                "ALBUM" in pageType -> BrowseType.ALBUM
-                "ARTIST" in pageType -> BrowseType.ARTIST
-                "PLAYLIST" in pageType -> BrowseType.PLAYLIST
-                else -> BrowseType.OTHER
-            },
+            type = browseType,
         )
     }
 
@@ -242,6 +249,190 @@ object InnertubeParser {
                 params = params,
             )
         }
+    }
+
+    /**
+     * Extracts the "Podcasts" chip from YouTube Music's `FEmusic_home` header
+     * chip cloud so the Podcasts tab can load YouTube Music's own native
+     * personalized podcast landing feed (`browseId` + `params`).
+     */
+    fun parseHomePodcastChip(response: JsonObject): HomeChip? {
+        val sectionList = response.o("contents")
+            .o("singleColumnBrowseResultsRenderer").a("tabs")?.firstOrNull()
+            .o("tabRenderer").o("content").o("sectionListRenderer")
+        val chipCloud = sectionList.o("header").o("chipCloudRenderer")
+            ?: collectRenderers(response, "chipCloudRenderer").firstOrNull()
+            ?: return null
+        return chipCloud.a("chips").orEmpty().firstNotNullOfOrNull { item ->
+            val chip = item.o("chipCloudChipRenderer") ?: return@firstNotNullOfOrNull null
+            val title = chip.o("text").runs()
+                .ifBlank { chip.o("text").s("simpleText").orEmpty() }
+                .trim()
+            val endpoint = chip.o("navigationEndpoint").o("browseEndpoint")
+                ?: chip.o("onSelectCommand").o("browseEndpoint")
+                ?: return@firstNotNullOfOrNull null
+            val browseId = endpoint.s("browseId")?.takeIf { it.isNotBlank() } ?: "FEmusic_home"
+            val isPodcast = PODCAST_WORD.containsMatchIn(title) ||
+                browseId.contains("non_music_audio", ignoreCase = true) ||
+                browseId.contains("podcast", ignoreCase = true)
+            if (!isPodcast) return@firstNotNullOfOrNull null
+            HomeChip(
+                title = title.ifBlank { "Podcasts" },
+                browseId = browseId,
+                params = endpoint.s("params")?.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
+    /**
+     * Parses YouTube Music's native Podcasts landing page (`FEmusic_home`
+     * with the Podcasts chip selected, or `FEmusic_podcasts`), preserving
+     * podcast shelves, video podcast cards, and multi-row episode shelves.
+     */
+    fun parsePodcastHome(response: JsonObject): PodcastFeedPage {
+        val sectionList = response.o("contents")
+            .o("singleColumnBrowseResultsRenderer").a("tabs")?.firstOrNull()
+            .o("tabRenderer").o("content").o("sectionListRenderer")
+        val sections = sectionList.a("contents").orEmpty()
+        val shelves = sections.mapNotNull { section ->
+            section.o("musicCarouselShelfRenderer")?.let(::podcastCarouselShelf)
+                ?: section.o("musicShelfRenderer")?.let(::podcastPlainShelf)
+                ?: section.o("gridRenderer")?.let(::podcastGridShelf)
+        }
+        val chips = parsePodcastChips(response)
+        return PodcastFeedPage(
+            shelves = shelves,
+            chips = chips,
+            continuation = continuationToken(response),
+        )
+    }
+
+    fun parsePodcastContinuation(root: JsonElement): List<HomeShelf> {
+        val out = mutableListOf<HomeShelf>()
+        fun walk(node: JsonElement) {
+            when (node) {
+                is JsonObject -> {
+                    (node["musicCarouselShelfRenderer"] as? JsonObject)
+                        ?.let(::podcastCarouselShelf)?.let(out::add)
+                    (node["musicShelfRenderer"] as? JsonObject)
+                        ?.let(::podcastPlainShelf)?.let(out::add)
+                    (node["gridRenderer"] as? JsonObject)
+                        ?.let(::podcastGridShelf)?.let(out::add)
+                    node.values.forEach(::walk)
+                }
+                is JsonArray -> node.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    /**
+     * Parses topic/category filter chips inside YouTube Music's Podcasts landing page.
+     */
+    private fun parsePodcastChips(response: JsonObject): List<HomeChip> {
+        val sectionList = response.o("contents")
+            .o("singleColumnBrowseResultsRenderer").a("tabs")?.firstOrNull()
+            .o("tabRenderer").o("content").o("sectionListRenderer")
+        val chipCloud = sectionList.o("header").o("chipCloudRenderer")
+            ?: collectRenderers(response, "chipCloudRenderer").firstOrNull()
+            ?: return emptyList()
+        val seen = HashSet<String>()
+        return chipCloud.a("chips").orEmpty().mapNotNull { item ->
+            val chip = item.o("chipCloudChipRenderer") ?: return@mapNotNull null
+            val title = chip.o("text").runs()
+                .ifBlank { chip.o("text").s("simpleText").orEmpty() }
+                .trim()
+            if (title.isBlank() || !seen.add(title.lowercase(Locale.ROOT))) return@mapNotNull null
+            if (PODCAST_WORD.containsMatchIn(title) && title.equals("Podcasts", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            val endpoint = chip.o("navigationEndpoint").o("browseEndpoint")
+                ?: chip.o("onSelectCommand").o("browseEndpoint")
+                ?: return@mapNotNull null
+            val browseId = endpoint.s("browseId")?.takeIf { it.isNotBlank() } ?: "FEmusic_home"
+            HomeChip(
+                title = title,
+                browseId = browseId,
+                params = endpoint.s("params")?.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
+    /**
+     * Parses YouTube Music search responses scoped to Podcasts & Episodes,
+     * keeping podcast shows (`MPSP...`), episode rows (`musicMultiRowListItemRenderer`),
+     * and playable podcast items without rejecting video podcasts.
+     */
+    fun parsePodcastSearchResults(response: JsonObject): List<ShelfItem> {
+        val out = LinkedHashMap<String, ShelfItem>()
+        collectRenderers(response, "musicResponsiveListItemRenderer").forEach { renderer ->
+            val browse = parseBrowseItem(renderer)
+            if (browse != null && (browse.type == BrowseType.PODCAST || browse.browseId.startsWith("MPSP"))) {
+                out.putIfAbsent(
+                    "b:${browse.browseId}",
+                    ShelfItem(
+                        title = browse.title,
+                        subtitle = browse.subtitle.ifBlank { "Podcast" },
+                        thumbnailUrl = browse.thumbnailUrl,
+                        videoId = null,
+                        browseId = browse.browseId,
+                    ),
+                )
+            } else {
+                parseResponsiveListItem(renderer)?.let { song ->
+                    val lookLikePodcast = song.isPodcastOrEpisodeSubtitle(renderer)
+                    if (lookLikePodcast) {
+                        out.putIfAbsent(
+                            "v:${song.videoId}",
+                            ShelfItem(
+                                title = song.title,
+                                subtitle = listOfNotNull(song.artist.takeIf { it.isNotBlank() }, song.durationText).joinToString(" · "),
+                                thumbnailUrl = song.thumbnailUrl,
+                                videoId = song.videoId,
+                                browseId = song.albumId,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        collectRenderers(response, "musicMultiRowListItemRenderer").forEach { renderer ->
+            parseMultiRowListItem(renderer, null)?.let { ep ->
+                out.putIfAbsent(
+                    "v:${ep.videoId}",
+                    ShelfItem(
+                        title = ep.title,
+                        subtitle = listOfNotNull(
+                            ep.artist.takeIf { it.isNotBlank() },
+                            ep.publishedDate,
+                            ep.durationText,
+                        ).joinToString(" · "),
+                        thumbnailUrl = ep.thumbnailUrl,
+                        videoId = ep.videoId,
+                        browseId = ep.albumId,
+                    ),
+                )
+            }
+        }
+        collectRenderers(response, "musicTwoRowItemRenderer").forEach { renderer ->
+            parsePodcastTwoRowItem(renderer)?.let { item ->
+                val key = item.browseId?.let { "b:$it" } ?: item.videoId?.let { "v:$it" } ?: return@forEach
+                out.putIfAbsent(key, item)
+            }
+        }
+        return out.values.toList()
+    }
+
+    private fun Song.isPodcastOrEpisodeSubtitle(renderer: JsonObject): Boolean {
+        val columns = renderer.a("flexColumns").orEmpty()
+        val subtitle = columns.getOrNull(1)
+            .o("musicResponsiveListItemFlexColumnRenderer").o("text").runs()
+        return subtitle.contains("episode", ignoreCase = true) ||
+            subtitle.contains("podcast", ignoreCase = true) ||
+            subtitle.contains("min", ignoreCase = true) ||
+            albumId?.startsWith("MPSP") == true
     }
 
     /**
@@ -360,6 +551,111 @@ object InnertubeParser {
             parseTwoRowItem(item.o("musicTwoRowItemRenderer"))
         }
         return if (items.isEmpty()) null else HomeShelf(title.ifBlank { "Featured" }, items, strapline)
+    }
+
+    private fun podcastCarouselShelf(carousel: JsonObject): HomeShelf? {
+        val header = carousel.o("header").o("musicCarouselShelfBasicHeaderRenderer")
+        val title = header.o("title").runs()
+        val strapline = header.o("strapline").runs()
+        val moreEndpoint = header.o("moreContentButton").o("buttonRenderer")
+            .o("navigationEndpoint").o("browseEndpoint")
+            ?: header.o("moreContentButton").o("musicMoreContentButtonRenderer")
+                .o("navigationEndpoint").o("browseEndpoint")
+            ?: header.o("title").a("runs")?.firstNotNullOfOrNull {
+                it.o("navigationEndpoint").o("browseEndpoint")
+            }
+        val items = carousel.a("contents").orEmpty().mapNotNull { item ->
+            parsePodcastTwoRowItem(item.o("musicTwoRowItemRenderer"))
+                ?: parseMultiRowListItem(item.o("musicMultiRowListItemRenderer"), null)?.toPodcastShelfItem()
+                ?: parseResponsiveListItem(item.o("musicResponsiveListItemRenderer"))?.toPodcastShelfItem()
+                ?: item.o("musicResponsiveListItemRenderer")?.let(::parseBrowseItem)?.let { browse ->
+                    ShelfItem(
+                        title = browse.title,
+                        subtitle = browse.subtitle,
+                        thumbnailUrl = browse.thumbnailUrl,
+                        videoId = null,
+                        browseId = browse.browseId,
+                    )
+                }
+        }
+        return if (items.isEmpty()) null else HomeShelf(
+            title = title.ifBlank { "Podcasts" },
+            items = items,
+            subtitle = strapline,
+            moreBrowseId = moreEndpoint.s("browseId"),
+            moreParams = moreEndpoint.s("params"),
+        )
+    }
+
+    private fun podcastPlainShelf(shelf: JsonObject): HomeShelf? {
+        val title = shelf.o("title").runs()
+        val items = shelf.a("contents").orEmpty().mapNotNull { item ->
+            parseMultiRowListItem(item.o("musicMultiRowListItemRenderer"), null)?.toPodcastShelfItem()
+                ?: parseResponsiveListItem(item.o("musicResponsiveListItemRenderer"))?.toPodcastShelfItem()
+                ?: item.o("musicResponsiveListItemRenderer")?.let(::parseBrowseItem)?.let { browse ->
+                    ShelfItem(
+                        title = browse.title,
+                        subtitle = browse.subtitle,
+                        thumbnailUrl = browse.thumbnailUrl,
+                        videoId = null,
+                        browseId = browse.browseId,
+                    )
+                }
+        }
+        return if (items.isEmpty()) null else HomeShelf(title.ifBlank { "Episodes" }, items)
+    }
+
+    private fun podcastGridShelf(grid: JsonObject): HomeShelf? {
+        val header = grid.o("header").o("gridHeaderRenderer")
+        val title = header.o("title").runs()
+        val strapline = header.o("strapline").runs()
+        val items = grid.a("items").orEmpty().mapNotNull { item ->
+            parsePodcastTwoRowItem(item.o("musicTwoRowItemRenderer"))
+                ?: parseMultiRowListItem(item.o("musicMultiRowListItemRenderer"), null)?.toPodcastShelfItem()
+        }
+        return if (items.isEmpty()) null else HomeShelf(title.ifBlank { "Podcasts" }, items, strapline)
+    }
+
+    private fun Song.toPodcastShelfItem(): ShelfItem = ShelfItem(
+        title = title,
+        subtitle = listOfNotNull(
+            artist.takeIf { it.isNotBlank() && it != "Unknown artist" },
+            publishedDate?.takeIf { it.isNotBlank() },
+            durationText?.takeIf { it.isNotBlank() },
+        ).joinToString(" · "),
+        thumbnailUrl = thumbnailUrl,
+        videoId = videoId,
+        browseId = albumId,
+    )
+
+    private fun parsePodcastTwoRowItem(renderer: JsonObject?): ShelfItem? {
+        if (renderer == null) return null
+        val title = renderer.o("title").runs()
+        if (title.isBlank()) return null
+        val endpoint = renderer.o("navigationEndpoint")
+            ?: renderer.o("title").a("runs")?.firstNotNullOfOrNull { it.o("navigationEndpoint") }
+        val browseId = endpoint.o("browseEndpoint").s("browseId")
+            ?: renderer.o("title").a("runs")?.firstNotNullOfOrNull {
+                it.o("navigationEndpoint").o("browseEndpoint").s("browseId")
+            }
+        val playEndpoint = renderer.o("thumbnailOverlay")
+            .o("musicItemThumbnailOverlayRenderer").o("content")
+            .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
+        val videoId = endpoint.o("watchEndpoint").s("videoId")
+            ?: playEndpoint.o("watchEndpoint").s("videoId")
+            ?: browseId?.takeIf { it.startsWith("MPED") }?.removePrefix("MPED")
+        val resolvedBrowseId = browseId?.takeUnless { it.startsWith("MPED") }
+        if (videoId == null && resolvedBrowseId == null) return null
+        val thumbnails = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer")
+            .o("thumbnail").a("thumbnails")
+        val subtitle = renderer.o("subtitle").runs()
+        return ShelfItem(
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = thumbnails.best(),
+            videoId = videoId,
+            browseId = resolvedBrowseId,
+        )
     }
 
     /**
@@ -639,17 +935,44 @@ object InnertubeParser {
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
         val hasVideo = thumbnails.isNotSquare()
+        val secondTitleRuns = renderer.o("secondTitle").a("runs").orEmpty()
+        val showFromRow = secondTitleRuns.joinToString("") { it.s("text").orEmpty() }
+            .trim()
+            .takeIf { it.isNotBlank() }
+        val showBrowseId = secondTitleRuns.firstNotNullOfOrNull { run ->
+            run.o("navigationEndpoint").o("browseEndpoint").s("browseId")
+        }
+        val subtitleRuns = renderer.o("subtitle").runs().trim()
+        val playbackDuration = episodeRuntime(
+            renderer.o("playbackProgress").o("musicPlaybackProgressRenderer")
+                .o("durationText").runs(),
+        )
+        val publishedHint = subtitleRuns
+            .split(" • ", " · ")
+            .map { it.trim() }
+            .firstOrNull { part ->
+                part.isNotBlank() &&
+                    !part.equals(showFromRow, ignoreCase = true) &&
+                    episodeRuntime(part) == null &&
+                    !part.matches(DURATION)
+            }
+        val fallbackDuration = subtitleRuns
+            .split(" • ", " · ")
+            .map { it.trim() }
+            .firstNotNullOfOrNull { part ->
+                part.takeIf { it.matches(DURATION) } ?: episodeRuntime(part)
+            }
         return Song(
             videoId = videoId,
             title = title,
-            artist = renderer.o("secondTitle").runs().takeIf { it.isNotBlank() }
+            artist = showFromRow
                 ?: show
                 ?: "Unknown artist",
             thumbnailUrl = thumbnails.best(),
-            durationText = episodeRuntime(
-                renderer.o("playbackProgress").o("musicPlaybackProgressRenderer")
-                    .o("durationText").runs(),
-            ),
+            durationText = playbackDuration ?: fallbackDuration,
+            publishedDate = publishedHint,
+            albumId = showBrowseId,
+            albumName = showFromRow ?: show,
             isVideo = hasVideo,
             isVideoOrigin = hasVideo,
             isExplicit = false,

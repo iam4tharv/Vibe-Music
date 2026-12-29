@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import com.music.vibe.data.DebugLog
 import com.music.vibe.data.listentogether.ListenTogether
 import com.music.vibe.data.model.QueueTier
 import com.music.vibe.playback.cast.CastController
@@ -321,10 +322,23 @@ internal class SessionPlayer(
         super.seekToDefaultPosition(mediaItemIndex)
     }
 
+    private fun playableItems(mediaItems: List<MediaItem>, caller: String): List<MediaItem> {
+        val playable = mediaItems.filter { it.localConfiguration != null }
+        if (playable.size != mediaItems.size) {
+            DebugLog.w(
+                "SessionPlayer",
+                "$caller dropped ${mediaItems.size - playable.size} MediaItem(s) without localConfiguration",
+            )
+        }
+        return playable
+    }
+
     override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) {
         if (locked()) return
         onUserIntent()
-        super.setMediaItems(mediaItems, resetPosition)
+        val playable = playableItems(mediaItems, "setMediaItems(reset)")
+        if (mediaItems.isNotEmpty() && playable.isEmpty()) return
+        super.setMediaItems(playable, resetPosition)
     }
 
     override fun setMediaItems(
@@ -334,19 +348,26 @@ internal class SessionPlayer(
     ) {
         if (locked()) return
         onUserIntent()
-        super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        val playable = playableItems(mediaItems, "setMediaItems(start)")
+        if (mediaItems.isNotEmpty() && playable.isEmpty()) return
+        val safeIndex = if (playable.isEmpty()) 0 else startIndex.coerceIn(0, playable.lastIndex)
+        super.setMediaItems(playable, safeIndex, startPositionMs.coerceAtLeast(0L))
     }
 
     override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) {
         if (locked()) return
         onUserIntent()
-        super.addMediaItems(index, mediaItems)
+        val playable = playableItems(mediaItems, "addMediaItems(index)")
+        if (playable.isEmpty()) return
+        super.addMediaItems(index, playable)
     }
 
     override fun addMediaItems(mediaItems: List<MediaItem>) {
         if (locked()) return
         onUserIntent()
-        super.addMediaItems(mediaItems)
+        val playable = playableItems(mediaItems, "addMediaItems")
+        if (playable.isEmpty()) return
+        super.addMediaItems(playable)
     }
 
     override fun removeMediaItem(index: Int) {
@@ -380,7 +401,9 @@ internal class SessionPlayer(
     ) {
         if (locked()) return
         onUserIntent()
-        super.replaceMediaItems(fromIndex, toIndex, mediaItems)
+        val playable = playableItems(mediaItems, "replaceMediaItems")
+        if (mediaItems.isNotEmpty() && playable.isEmpty()) return
+        super.replaceMediaItems(fromIndex, toIndex, playable)
     }
 
     override fun clearMediaItems() {

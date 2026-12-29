@@ -704,6 +704,8 @@ class AudioPipelineTest {
                 androidx.media3.exoplayer.audio.AudioSink.SINK_FORMAT_UNSUPPORTED
             }
         override fun getCurrentPositionUs(sourceEnded: Boolean): Long = 0L
+        @Suppress("DEPRECATION")
+        @Deprecated("Deprecated in Media3 AudioSink")
         override fun configure(
             format: androidx.media3.common.Format,
             specifiedBufferSize: Int,
@@ -714,6 +716,7 @@ class AudioPipelineTest {
             }
             configuredFormat = format
         }
+        @Suppress("DEPRECATION")
         override fun configure(audioSinkConfig: androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig) {
             configure(audioSinkConfig.format, audioSinkConfig.preferredBufferSizeOverride, null)
         }

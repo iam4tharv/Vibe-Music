@@ -88,6 +88,67 @@ object DirectAudioProbe {
     @Volatile
     private var lastConfiguredBitPerfectDeviceId: Int? = null
 
+    @Volatile
+    private var mixerListenerRef: Any? = null
+
+    @Volatile
+    private var mixerListenerExecutor: java.util.concurrent.ExecutorService? = null
+
+    /**
+     * Watches Android 14+ preferred mixer attributes so OS revocation (e.g., another app
+     * claiming the USB DAC or policy change) immediately drops the verified bit-perfect badge.
+     */
+    fun registerMixerAttributesListener(
+        audioManager: AudioManager?,
+        onRevoked: (reason: String) -> Unit,
+    ) {
+        if (audioManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        if (mixerListenerRef != null) return
+        registerMixerAttributesListenerApi34(audioManager, onRevoked)
+    }
+
+    fun unregisterMixerAttributesListener(audioManager: AudioManager?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && audioManager != null) {
+            unregisterMixerAttributesListenerApi34(audioManager)
+        }
+        mixerListenerExecutor?.shutdownNow()
+        mixerListenerExecutor = null
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun registerMixerAttributesListenerApi34(
+        audioManager: AudioManager,
+        onRevoked: (reason: String) -> Unit,
+    ) {
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "BitPerfectMixerListener").apply { isDaemon = true }
+        }
+        val listener = AudioManager.OnPreferredMixerAttributesChangedListener { attributes, device, mixerAttributes ->
+            if (attributes.usage != AudioAttributes.USAGE_MEDIA) return@OnPreferredMixerAttributesChangedListener
+            val watchedId = lastConfiguredBitPerfectDeviceId ?: return@OnPreferredMixerAttributesChangedListener
+            if (device.id != watchedId) return@OnPreferredMixerAttributesChangedListener
+            val stillBitPerfect = mixerAttributes?.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+            if (!stillBitPerfect) {
+                Log.w(TAG, "OS revoked MIXER_BEHAVIOR_BIT_PERFECT on ${device.productName}")
+                onRevoked("Android revoked Bit-Perfect USB mixer on ${device.productName ?: "USB DAC"}")
+            }
+        }
+        runCatching {
+            audioManager.addOnPreferredMixerAttributesChangedListener(executor, listener)
+            mixerListenerRef = listener
+            mixerListenerExecutor = executor
+        }.onFailure {
+            executor.shutdownNow()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun unregisterMixerAttributesListenerApi34(audioManager: AudioManager) {
+        val listener = mixerListenerRef as? AudioManager.OnPreferredMixerAttributesChangedListener ?: return
+        mixerListenerRef = null
+        runCatching { audioManager.removeOnPreferredMixerAttributesChangedListener(listener) }
+    }
+
     /**
      * Evaluates direct playback support and Android 14+ Bit-Perfect mixer support for the specified
      * audio stream parameters on the active route.

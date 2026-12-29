@@ -68,6 +68,9 @@ class PrecisionAudioSink(
     var usingBitPerfectSink: Boolean = false
         private set
 
+    /** Live dual-tap PCM integrity verifier comparing decoder input vs sink submission. */
+    val hashVerifier: PcmHashVerifier = PcmHashVerifier()
+
     private var processCounter: Long = 0L
 
     /** Sample rate of the incoming source format. */
@@ -103,9 +106,61 @@ class PrecisionAudioSink(
     private var skipSilenceEnabled = false
 
     private var processedEndUs: Long = C.TIME_UNSET
+    private var strictLocksApplied: Boolean = false
+    private var lastStrictMode: Boolean = false
+    private var lastRequestedVolume: Float = 1f
+    private var shadowMutedForUsb: Boolean = false
+
+    init {
+        if (isAudible()) {
+            AudioOutputStatus.onResetPcmVerifier = { hashVerifier.reset() }
+        }
+    }
 
     private fun activeSink(): AudioSink =
         if (usingBitPerfectSink) (bitPerfectSink ?: delegate) else delegate
+
+    private fun enforceHardwareLocks(muteShadowForUsb: Boolean = false) {
+        val targetVol = if (muteShadowForUsb) 0f else 1f
+        delegate.setVolume(targetVol)
+        bitPerfectSink?.setVolume(targetVol)
+        shadowMutedForUsb = muteShadowForUsb
+        delegate.setPlaybackParameters(PlaybackParameters.DEFAULT)
+        bitPerfectSink?.setPlaybackParameters(PlaybackParameters.DEFAULT)
+        delegate.setSkipSilenceEnabled(false)
+        bitPerfectSink?.setSkipSilenceEnabled(false)
+        val noAux = AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f)
+        delegate.setAuxEffectInfo(noAux)
+        bitPerfectSink?.setAuxEffectInfo(noAux)
+    }
+
+    private fun updateShadowMuteForUsb(usbDirectActive: Boolean, isBitPerfectMode: Boolean) {
+        if (usbDirectActive == shadowMutedForUsb) return
+        shadowMutedForUsb = usbDirectActive
+        val targetVol = when {
+            usbDirectActive -> 0f
+            isBitPerfectMode -> 1f
+            else -> lastRequestedVolume
+        }
+        delegate.setVolume(targetVol)
+        bitPerfectSink?.setVolume(targetVol)
+    }
+
+    private fun publishLockState(strictEnabled: Boolean) {
+        if (!isAudible()) return
+        AudioOutputStatus.publishBitPerfectLocks(
+            BitPerfectLockState(
+                strictModeEnabled = strictEnabled,
+                unityVolumeLocked = strictEnabled,
+                speedLocked = strictEnabled,
+                dspBypassed = strictEnabled,
+                crossfadeDisabled = strictEnabled,
+                resamplerBypassed = strictEnabled,
+                skipSilenceDisabled = strictEnabled,
+                auxEffectsDetached = strictEnabled,
+            ),
+        )
+    }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         val format = audioSinkConfig.format
@@ -116,8 +171,26 @@ class PrecisionAudioSink(
             if (encoding != null) {
                 val sampleRate = format.sampleRate
                 val channelCount = format.channelCount
-                val desiredOutRate = targetSampleRateProvider?.invoke(format)?.takeIf { it in 8000..384000 }
-                    ?: sampleRate
+                val strictBitPerfect = bitPerfectModeProvider()
+                val transitionedToStrict = strictBitPerfect && !lastStrictMode
+                lastStrictMode = strictBitPerfect
+                if (transitionedToStrict) {
+                    hashVerifier.reset()
+                    if (isAudible()) AudioOutputStatus.resetPcmVerification()
+                }
+                strictLocksApplied = false
+                if (strictBitPerfect) {
+                    val usbActiveNow = usbDirectModeProvider() && directAudioOutput?.isActive == true
+                    enforceHardwareLocks(muteShadowForUsb = usbActiveNow)
+                    strictLocksApplied = true
+                }
+                publishLockState(strictBitPerfect)
+                // In strict Bit-Perfect mode, never configure in-app resampling; keep native source rate.
+                val desiredOutRate = if (strictBitPerfect) {
+                    sampleRate
+                } else {
+                    targetSampleRateProvider?.invoke(format)?.takeIf { it in 8000..384000 } ?: sampleRate
+                }
 
                 resampler.configure(sampleRate, desiredOutRate, channelCount)
                 dspChain.configure(sampleRate, channelCount)
@@ -125,18 +198,26 @@ class PrecisionAudioSink(
                 val maxRatio = ((desiredOutRate.toDouble() / sampleRate.toDouble()).toInt() + 2).coerceIn(1, 8)
                 ensureBuffers(channelCount, maxRatio)
                 configuredSampleRate = sampleRate
-                configuredOutputSampleRate = sampleRate
+                configuredOutputSampleRate = desiredOutRate
 
                 val targetEncoding = resolveTargetEncoding(
                     inputEncoding = encoding,
-                    preferred = preferredOutputEncodingProvider?.invoke(format),
+                    preferred = if (strictBitPerfect) encoding else preferredOutputEncodingProvider?.invoke(format),
                     format = format,
                 )
 
-                if (usbDirectModeProvider()) {
-                    directAudioOutput?.configure(desiredOutRate, channelCount, targetEncoding)
+                val usbOpened = if (usbDirectModeProvider()) {
+                    directAudioOutput?.configure(desiredOutRate, channelCount, targetEncoding) == true
                 } else {
                     directAudioOutput?.release()
+                    false
+                }
+                val usbDirectNow = usbOpened && directAudioOutput?.isActive == true
+                updateShadowMuteForUsb(usbDirectNow, strictBitPerfect)
+                if (isAudible()) {
+                    AudioOutputStatus.publishIsochronousUsbActive(
+                        usbOpened && directAudioOutput?.isIsochronousActive == true,
+                    )
                 }
 
                 // Attempt candidate encodings in precision order; 24-bit and 32-bit integer tracks
@@ -205,7 +286,11 @@ class PrecisionAudioSink(
         primary: PcmEncoding,
         inputEncoding: PcmEncoding,
     ): List<PcmEncoding> {
+        val strict = bitPerfectModeProvider()
         val list = mutableListOf(primary)
+        if (strict && !list.contains(inputEncoding)) {
+            list.add(0, inputEncoding)
+        }
         when (inputEncoding) {
             PcmEncoding.PCM_32BIT -> {
                 list.add(PcmEncoding.PCM_32BIT)
@@ -225,6 +310,10 @@ class PrecisionAudioSink(
             }
             PcmEncoding.PCM_16BIT -> {
                 list.add(PcmEncoding.PCM_16BIT)
+                if (!strict) {
+                    list.add(PcmEncoding.PCM_24BIT_PACKED)
+                    list.add(PcmEncoding.PCM_32BIT)
+                }
             }
         }
         return list.distinct()
@@ -270,6 +359,7 @@ class PrecisionAudioSink(
             .setPcmEncoding(candidateEncoding.toMedia3PcmEncoding())
             .build()
 
+        @Suppress("DEPRECATION")
         val sinkConfig = AudioSink.AudioSinkConfig.Builder(sinkFormat)
             .setPreferredBufferSizeOverride(audioSinkConfig.preferredBufferSizeOverride)
             .setOutputChannelMapping(audioSinkConfig.outputChannelMapping)
@@ -362,42 +452,88 @@ class PrecisionAudioSink(
         }
 
         val isBitPerfectMode = bitPerfectModeProvider()
+        val usbOut = if (usbDirectModeProvider()) directAudioOutput?.takeIf { it.isActive } else null
+        val usbDirectActive = usbOut != null
+        if (isBitPerfectMode != lastStrictMode) {
+            lastStrictMode = isBitPerfectMode
+            strictLocksApplied = false
+            if (isBitPerfectMode) {
+                hashVerifier.reset()
+                if (isAudible()) AudioOutputStatus.resetPcmVerification()
+            }
+            publishLockState(isBitPerfectMode)
+        }
+        if (isBitPerfectMode && !strictLocksApplied) {
+            enforceHardwareLocks(muteShadowForUsb = usbDirectActive)
+            strictLocksApplied = true
+        } else {
+            updateShadowMuteForUsb(usbDirectActive, isBitPerfectMode)
+        }
         val bypassDsp = isBitPerfectMode || !dspChain.isAnyActive()
-        val usbDirectActive = usbDirectModeProvider() && directAudioOutput?.isActive == true
+        val effectiveResamplerActive = !isBitPerfectMode && resampler.isActive
+        val verifierPublisher: ((PcmHashVerifier.VerificationSnapshot) -> Unit)? =
+            if (isAudible()) AudioOutputStatus::publishPcmVerification else null
 
         // 2A. Zero-Copy, Zero-Math Bit-Identical Passthrough Fast Path:
         // When DSP and resampler are inactive, input & output encodings match, and no userspace USB
-        // bulk mirror is active, pass the decoder's exact ByteBuffer straight to the AudioTrack sink.
+        // mirror is active, pass the decoder's exact ByteBuffer straight to the AudioTrack sink.
         if (bypassDsp &&
-            !resampler.isActive &&
+            !effectiveResamplerActive &&
             inEncoding == outEncoding &&
             !usbDirectActive &&
             inputBuffer.remaining() >= bytesPerFrame &&
             inputBuffer.remaining() % bytesPerFrame == 0
         ) {
+            val startPos = inputBuffer.position()
             val remainingBefore = inputBuffer.remaining()
+            val inHash = hashVerifier.hashBufferSlice(inputBuffer, startPos, remainingBefore)
             val blockTimeUs = advanceTimestamp(presentationTimeUs, outputFramesEmittedForInput, configuredSampleRate)
             val blockAccessUnits = if (outputFramesEmittedForInput == 0L) encodedAccessUnitCount else 0
             val consumed = sink.handleBuffer(inputBuffer, blockTimeUs, blockAccessUnits)
             val bytesConsumed = (remainingBefore - inputBuffer.remaining()).coerceAtLeast(0)
             val framesConsumed = bytesConsumed / bytesPerFrame
-            if (framesConsumed > 0 && blockTimeUs != C.TIME_UNSET && configuredSampleRate > 0) {
-                processedEndUs = blockTimeUs + Util.sampleCountToDurationUs(framesConsumed.toLong(), configuredSampleRate)
-                outputFramesEmittedForInput += framesConsumed
+            if (framesConsumed > 0) {
+                val preConsumedHash = if (bytesConsumed == remainingBefore) {
+                    inHash
+                } else {
+                    hashVerifier.hashBufferSlice(inputBuffer, startPos, bytesConsumed)
+                }
+                hashVerifier.recordPair(
+                    inHash = preConsumedHash,
+                    outBuffer = inputBuffer,
+                    outStartPos = startPos,
+                    outByteCount = bytesConsumed,
+                    frames = framesConsumed,
+                    mode = PcmHashVerifier.WideningMode.EXACT,
+                    onPublish = verifierPublisher,
+                )
+                if (blockTimeUs != C.TIME_UNSET && configuredSampleRate > 0) {
+                    processedEndUs = blockTimeUs + Util.sampleCountToDurationUs(framesConsumed.toLong(), configuredSampleRate)
+                    outputFramesEmittedForInput += framesConsumed
+                }
             }
             return consumed && !inputBuffer.hasRemaining()
         }
 
         // 2B. Pure Integer Direct Copy / Lossless Container Widening Path (Zero Float32):
-        // Handles 16->24, 16->32, 24->32 bit-shifts or USB bulk direct mirroring without floating-point math.
+        // Handles 16->24, 16->32, 24->32 bit-shifts or USB direct streaming without floating-point math.
         if (bypassDsp &&
-            !resampler.isActive &&
+            !effectiveResamplerActive &&
             PcmBoundary.canTransferIntLossless(inEncoding, outEncoding)
         ) {
+            val wideningMode = if (inEncoding == outEncoding) {
+                PcmHashVerifier.WideningMode.EXACT
+            } else {
+                PcmHashVerifier.WideningMode.LOSSLESS_MSB_ZERO_PAD
+            }
             while (inputBuffer.remaining() >= bytesPerFrame) {
                 val availableFrames = inputBuffer.remaining() / bytesPerFrame
                 if (availableFrames <= 0) break
                 val framesToRead = minOf(availableFrames, DEFAULT_CAPACITY_FRAMES)
+                val inStartPos = inputBuffer.position()
+                val inBytes = framesToRead * bytesPerFrame
+                val inHash = hashVerifier.hashBufferSlice(inputBuffer, inStartPos, inBytes)
+
                 outputByteBuffer.clear()
                 val transferredFrames = PcmBoundary.transferDirect(
                     inputBuffer = inputBuffer,
@@ -410,11 +546,22 @@ class PrecisionAudioSink(
                 if (transferredFrames <= 0) break
                 outputByteBuffer.flip()
 
-                if (usbDirectActive) {
+                hashVerifier.recordPair(
+                    inHash = inHash,
+                    outBuffer = outputByteBuffer,
+                    outStartPos = outputByteBuffer.position(),
+                    outByteCount = outputByteBuffer.remaining(),
+                    frames = transferredFrames,
+                    mode = wideningMode,
+                    onPublish = verifierPublisher,
+                )
+
+                if (usbOut != null) {
                     val dup = outputByteBuffer.duplicate().order(outputByteBuffer.order())
-                    val written = directAudioOutput?.write(dup) ?: -1
+                    val written = usbOut.write(dup)
                     if (written < 0) {
-                        directAudioOutput?.release()
+                        usbOut.release()
+                        if (isAudible()) AudioOutputStatus.publishIsochronousUsbActive(false)
                     }
                 }
 
@@ -448,6 +595,9 @@ class PrecisionAudioSink(
             if (availableFrames <= 0) break
 
             val framesToRead = minOf(availableFrames, audioBlock.capacityFrames)
+            val inStartPos = inputBuffer.position()
+            val inBytes = framesToRead * bytesPerFrame
+            val inHash = hashVerifier.hashBufferSlice(inputBuffer, inStartPos, inBytes)
             val decodedFrames = PcmBoundary.decode(
                 inputBuffer = inputBuffer,
                 encoding = inEncoding,
@@ -484,8 +634,22 @@ class PrecisionAudioSink(
             )
             outputByteBuffer.flip()
 
-            if (usbDirectActive) {
-                if (resampler.isActive) {
+            hashVerifier.recordPair(
+                inHash = inHash,
+                outBuffer = outputByteBuffer,
+                outStartPos = outputByteBuffer.position(),
+                outByteCount = outputByteBuffer.remaining(),
+                frames = decodedFrames,
+                mode = if (!bypassDsp || effectiveResamplerActive || inEncoding != outEncoding) {
+                    PcmHashVerifier.WideningMode.ALTERED
+                } else {
+                    PcmHashVerifier.WideningMode.EXACT
+                },
+                onPublish = verifierPublisher,
+            )
+
+            if (usbOut != null) {
+                if (effectiveResamplerActive) {
                     resampler.process(audioBlock, resampledBlock)
                     if (resampledBlock.frameCount > 0) {
                         usbByteBuffer.clear()
@@ -496,16 +660,18 @@ class PrecisionAudioSink(
                             dither = true,
                         )
                         usbByteBuffer.flip()
-                        val written = directAudioOutput?.write(usbByteBuffer) ?: -1
+                        val written = usbOut.write(usbByteBuffer)
                         if (written < 0) {
-                            directAudioOutput?.release()
+                            usbOut.release()
+                            if (isAudible()) AudioOutputStatus.publishIsochronousUsbActive(false)
                         }
                     }
                 } else {
                     val dup = outputByteBuffer.duplicate().order(outputByteBuffer.order())
-                    val written = directAudioOutput?.write(dup) ?: -1
+                    val written = usbOut.write(dup)
                     if (written < 0) {
-                        directAudioOutput?.release()
+                        usbOut.release()
+                        if (isAudible()) AudioOutputStatus.publishIsochronousUsbActive(false)
                     }
                 }
             }
@@ -570,8 +736,13 @@ class PrecisionAudioSink(
     }
 
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) {
-        delegate.setAuxEffectInfo(auxEffectInfo)
-        bitPerfectSink?.setAuxEffectInfo(auxEffectInfo)
+        val effective = if (bitPerfectModeProvider()) {
+            AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f)
+        } else {
+            auxEffectInfo
+        }
+        delegate.setAuxEffectInfo(effective)
+        bitPerfectSink?.setAuxEffectInfo(effective)
     }
 
     override fun setPreferredDevice(audioDeviceInfo: android.media.AudioDeviceInfo?) {
@@ -585,22 +756,30 @@ class PrecisionAudioSink(
     }
 
     override fun setVolume(volume: Float) {
-        delegate.setVolume(volume)
-        bitPerfectSink?.setVolume(volume)
+        lastRequestedVolume = volume
+        val effective = when {
+            shadowMutedForUsb -> 0f
+            bitPerfectModeProvider() -> 1f
+            else -> volume
+        }
+        delegate.setVolume(effective)
+        bitPerfectSink?.setVolume(effective)
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
-        delegate.setPlaybackParameters(playbackParameters)
-        bitPerfectSink?.setPlaybackParameters(playbackParameters)
+        val effective = if (bitPerfectModeProvider()) PlaybackParameters.DEFAULT else playbackParameters
+        delegate.setPlaybackParameters(effective)
+        bitPerfectSink?.setPlaybackParameters(effective)
     }
 
     override fun getPlaybackParameters(): PlaybackParameters =
-        activeSink().playbackParameters
+        if (bitPerfectModeProvider()) PlaybackParameters.DEFAULT else activeSink().playbackParameters
 
     override fun setSkipSilenceEnabled(skipSilenceEnabled: Boolean) {
-        this.skipSilenceEnabled = skipSilenceEnabled
-        delegate.setSkipSilenceEnabled(skipSilenceEnabled)
-        bitPerfectSink?.setSkipSilenceEnabled(skipSilenceEnabled)
+        val effective = if (bitPerfectModeProvider()) false else skipSilenceEnabled
+        this.skipSilenceEnabled = effective
+        delegate.setSkipSilenceEnabled(effective)
+        bitPerfectSink?.setSkipSilenceEnabled(effective)
     }
 
     override fun getSkipSilenceEnabled(): Boolean =
@@ -680,7 +859,12 @@ class PrecisionAudioSink(
         configuredSampleRate = 0
         configuredOutputSampleRate = 0
         directAudioOutput?.release()
+        strictLocksApplied = false
+        shadowMutedForUsb = false
+        hashVerifier.reset()
         if (isAudible()) {
+            AudioOutputStatus.publishIsochronousUsbActive(false)
+            AudioOutputStatus.publishPcmVerification(PcmHashVerifier.VerificationSnapshot())
             AudioOutputStatus.publishOutputExactness(exact = false, detail = null)
             AudioOutputStatus.publishResampler(
                 sourceRateHz = 0,
@@ -896,40 +1080,43 @@ class PrecisionAudioSink(
     }
 
     private fun publishOutputExactness(source: PcmEncoding, target: PcmEncoding) {
-        val isResampling = resampler.isActive
-        val encodingExact = PcmBoundary.canTransferIntLossless(source, target) || when (source) {
-            PcmEncoding.PCM_16BIT -> target == PcmEncoding.PCM_FLOAT
-            PcmEncoding.PCM_24BIT_PACKED -> target == PcmEncoding.PCM_FLOAT
-            PcmEncoding.PCM_FLOAT -> target == PcmEncoding.PCM_FLOAT
-            PcmEncoding.PCM_32BIT -> target == PcmEncoding.PCM_32BIT
-        }
-        val exact = encodingExact && !isResampling
+        val isResampling = !bitPerfectModeProvider() && resampler.isActive
+        val isDspActive = !bitPerfectModeProvider() && dspChain.isAnyActive()
+        val exactSameFormat = source == target && !isResampling && !isDspActive
+        val losslessWidened = !exactSameFormat &&
+            !isResampling &&
+            !isDspActive &&
+            PcmBoundary.canTransferIntLossless(source, target)
         val sourceLabel = encodingLabel(mapFromPcmEncoding(source))
         val targetLabel = encodingLabel(mapFromPcmEncoding(target))
         val detail = when {
-            exact && source == target -> "$sourceLabel (Bit-Identical)"
-            exact -> "$sourceLabel → $targetLabel"
-            isResampling && encodingExact ->
+            exactSameFormat -> "$sourceLabel (Bit-Identical)"
+            losslessWidened -> "$sourceLabel → $targetLabel (Lossless MSB zero-pad)"
+            isResampling ->
                 "$sourceLabel → $targetLabel (${configuredSampleRate / 1000.0}k → ${configuredOutputSampleRate / 1000.0}k Sinc)"
+            isDspActive ->
+                "$sourceLabel → $targetLabel (DSP active)"
             source == PcmEncoding.PCM_32BIT ->
                 "$sourceLabel → $targetLabel (hardware/OS capped below 32-bit int)"
-            else -> "$sourceLabel → $targetLabel; route capped output precision"
+            else -> "$sourceLabel → $targetLabel (encoding converted)"
         }
-        AudioOutputStatus.publishOutputExactness(exact = exact, detail = detail)
+        AudioOutputStatus.publishOutputExactness(exact = exactSameFormat, detail = detail)
     }
 
     private fun publishTelemetry(inEncoding: PcmEncoding, outEncoding: PcmEncoding) {
         if (!isAudible()) return
         publishOutputExactness(inEncoding, outEncoding)
+        val strictMode = bitPerfectModeProvider()
+        val effectiveResamplerActive = !strictMode && resampler.isActive
         AudioOutputStatus.publishResampler(
             sourceRateHz = configuredSampleRate,
             outputRateHz = configuredOutputSampleRate,
-            active = resampler.isActive,
-            type = if (resampler.isActive) HighPrecisionResampler.TYPE_LABEL else "None",
-            cutoffHz = if (resampler.isActive) resampler.cutoffHz else null,
+            active = effectiveResamplerActive,
+            type = if (effectiveResamplerActive) HighPrecisionResampler.TYPE_LABEL else "None",
+            cutoffHz = if (effectiveResamplerActive) resampler.cutoffHz else null,
         )
-        val bypass = (bitPerfectModeProvider() || !dspChain.isAnyActive()) &&
-            !resampler.isActive &&
+        val bypass = (strictMode || !dspChain.isAnyActive()) &&
+            !effectiveResamplerActive &&
             PcmBoundary.canTransferIntLossless(inEncoding, outEncoding)
         val dspFormat = when {
             bypass && inEncoding == outEncoding -> "Bypassed (Bit-Identical)"

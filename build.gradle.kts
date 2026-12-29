@@ -18,4 +18,5 @@ plugins {
   id("org.jetbrains.compose") version "1.10.3" apply false
   alias(libs.plugins.secrets) apply false
   alias(libs.plugins.google.services) apply false
+  alias(libs.plugins.firebase.crashlytics) apply false
 }
